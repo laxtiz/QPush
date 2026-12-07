@@ -1,0 +1,22 @@
+# 凭证与运行数据
+.env
+.env.local
+.env.*.local
+
+# 运行数据（含数据库与原始事件载荷，可能包含用户 openid / 昵称）
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 构建产物
+/qpush
+/dist/
+bin/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.swp
+.DS_Store

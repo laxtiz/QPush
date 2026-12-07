@@ -1,0 +1,876 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"qpush/internal/event"
+	"qpush/internal/push"
+	"qpush/internal/qq"
+	"qpush/internal/store"
+)
+
+var reMention = regexp.MustCompile(`<@!?[^>]+>`)
+
+// 群内允许执行管理命令的角色
+var groupAdminRoles = map[string]bool{"owner": true, "admin": true}
+
+type messageEvent struct {
+	ID          string `json:"id"`
+	Content     string `json:"content"`
+	GroupOpenID string `json:"group_openid"`
+	Author      struct {
+		UserOpenID   string `json:"user_openid"`
+		MemberOpenID string `json:"member_openid"`
+		MemberRole   string `json:"member_role"`
+		Username     string `json:"username"`
+		Bot          bool   `json:"bot"`
+	} `json:"author"`
+	Mentions []struct {
+		IsYou  bool   `json:"is_you"`
+		Scope  string `json:"scope"`
+		OpenID string `json:"member_openid"`
+	} `json:"mentions"`
+}
+
+// CommandHandler 处理 QQ 内的命令消息（被动回复，不占主动额度）。
+type CommandHandler struct {
+	store     *store.Store
+	sender    *push.Sender
+	client    *qq.Client
+	log       *slog.Logger
+	baseURL   string
+	mention   bool
+	linkStyle string
+
+	alertMu   sync.Mutex
+	lastAlert map[int64]time.Time
+}
+
+// RegisterCommands 注册命令处理器。
+func RegisterCommands(r *event.Router, st *store.Store, sender *push.Sender, client *qq.Client, log *slog.Logger, baseURL string, mention bool) *CommandHandler {
+	h := &CommandHandler{
+		store:     st,
+		sender:    sender,
+		client:    client,
+		log:       log,
+		baseURL:   strings.TrimRight(baseURL, "/"),
+		mention:   mention,
+		lastAlert: make(map[int64]time.Time),
+	}
+	for _, name := range []string{"C2C_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"} {
+		r.On(name, h.handle)
+	}
+	return h
+}
+
+func (h *CommandHandler) handle(ctx context.Context, ev event.Event) {
+	var d messageEvent
+	if err := json.Unmarshal(ev.D, &d); err != nil {
+		h.log.Debug("命令解析失败", "type", ev.T, "err", err)
+		return
+	}
+	if d.Author.Bot {
+		return // 忽略机器人自己（含其他机器人）
+	}
+
+	isGroup := ev.T == "GROUP_AT_MESSAGE_CREATE" || ev.T == "GROUP_MESSAGE_CREATE"
+	if isGroup && d.GroupOpenID == "" {
+		return
+	}
+	if !isGroup && d.Author.UserOpenID == "" {
+		return
+	}
+
+	// 全量模式下只处理「@了机器人」的消息
+	if ev.T == "GROUP_MESSAGE_CREATE" && !atMe(d) {
+		return
+	}
+
+	content := cleanContent(d.Content)
+	if !strings.HasPrefix(content, "/") {
+		return
+	}
+	cmd, args := splitCommand(content)
+	if cmd == "" {
+		return
+	}
+
+	// 仅敏感命令需要群管理员权限；查询类命令对所有人开放
+	if isGroup && needsAdmin(cmd) && !groupAdminRoles[d.Author.MemberRole] {
+		h.reply(ctx, ev.T, d, "⚠️ 只有群主或管理员可以执行该命令", nil)
+		return
+	}
+
+	targetType, openid := store.TypeUser, d.Author.UserOpenID
+	if isGroup {
+		targetType, openid = store.TypeGroup, d.GroupOpenID
+	}
+	target, err := h.store.EnsureTarget(ctx, targetType, openid, d.Author.Username)
+	if err != nil {
+		h.log.Error("命令处理：写入目标失败", "err", err)
+		return
+	}
+
+	reply := h.exec(ctx, target, cmd, args)
+	if reply != "" {
+		h.reply(ctx, ev.T, d, reply, h.buildKeyboard(ctx, target, cmd, args))
+	}
+	h.log.Info("命令已处理", "cmd", cmd, "event", ev.T, "source", ev.Source)
+}
+
+func (h *CommandHandler) exec(ctx context.Context, t *store.Target, cmd string, args []string) string {
+	switch cmd {
+	case "/help":
+		return helpText
+
+	case "/bind":
+		return h.cmdBind(ctx, t, args)
+
+	case "/list":
+		return h.cmdList(ctx, t)
+
+	case "/unbind":
+		return h.cmdUnbind(ctx, t, args)
+
+	case "/test":
+		return h.cmdTest(ctx, t)
+
+	case "/doctor":
+		return h.cmdDoctor(ctx, t)
+
+	case "/stats":
+		return h.cmdStats(ctx, t)
+
+	case "/push":
+		return h.cmdPush(ctx, t, args)
+
+	default:
+		return "未知命令，发送 /help 查看可用命令"
+	}
+}
+
+func (h *CommandHandler) cmdBind(ctx context.Context, t *store.Target, args []string) string {
+	rest, confirmed := splitYes(args)
+
+	name := ""
+	if len(rest) == 0 {
+		// 按钮入口：自动命名，避免用户输入
+		name = h.autoTokenName(ctx, t)
+	} else {
+		name = sanitizeName(rest[0])
+	}
+	if name == "" {
+		return "别名只能包含字母、数字、下划线或短横线，长度 1-16"
+	}
+
+	if !confirmed {
+		return fmt.Sprintf("⚠️ **确认创建推送地址？**\n\n- 别名：%s\n- 创建后可随时在「令牌列表」中撤销\n\n点下方按钮确认。", name)
+	}
+
+	if _, err := h.store.FindTokenByName(ctx, t.ID, name); err == nil {
+		return fmt.Sprintf("⚠️ 已存在名为 %s 的 token，如需重建请先 /unbind %s", name, name)
+	}
+
+	raw, err := store.NewRawToken()
+	if err != nil {
+		return "生成 token 失败，请稍后再试"
+	}
+	if _, err := h.store.CreateToken(ctx, t.ID, name, raw); err != nil {
+		h.log.Error("创建 token 失败", "err", err)
+		return "创建 token 失败，请稍后再试"
+	}
+
+	base := h.baseURL
+	if base == "" {
+		base = "http://<未配置 PUBLIC_BASE_URL>"
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "✅ **绑定成功**\n")
+	fmt.Fprintf(&b, "- 别名：%s\n", name)
+	fmt.Fprintf(&b, "- 地址：%s/h/%s\n\n", base, raw)
+	if warn := h.permissionWarning(ctx, t); warn != "" {
+		b.WriteString(warn)
+	} else {
+		b.WriteString("推送通道正常")
+	}
+	return b.String()
+}
+
+func (h *CommandHandler) cmdList(ctx context.Context, t *store.Target) string {
+	items, err := h.store.ListTokensByTarget(ctx, t.ID)
+	if err != nil {
+		return "查询失败，请稍后再试"
+	}
+	if len(items) == 0 {
+		return "当前通道还没有 token，发送 /bind <别名> 创建"
+	}
+
+	var b strings.Builder
+	b.WriteString("## 当前通道 token\n\n")
+	b.WriteString("| 别名 | 前缀 | 创建 |\n| --- | --- | --- |\n")
+	for _, it := range items {
+		fmt.Fprintf(&b, "| %s | %s… | %s |\n",
+			orDefault(it.Name, "未命名"), it.TokenHint, it.CreatedAt.Format("01-02 15:04"))
+	}
+	b.WriteString("\n点下方按钮可撤销对应令牌")
+	return b.String()
+}
+
+func (h *CommandHandler) cmdUnbind(ctx context.Context, t *store.Target, args []string) string {
+	rest, confirmed := splitYes(args)
+	if len(rest) == 0 {
+		return "用法：/unbind <别名>"
+	}
+	name := rest[0]
+
+	if !confirmed {
+		return fmt.Sprintf("⚠️ **确认撤销令牌？**\n\n- 别名：%s\n- 撤销后使用该地址的外部推送会立即失效\n\n点下方按钮确认。", name)
+	}
+
+	n, err := h.store.RevokeTokensByName(ctx, t.ID, name)
+	if err != nil {
+		return "撤销失败，请稍后再试"
+	}
+	if n == 0 {
+		return fmt.Sprintf("没有找到名为 %s 的有效 token", args[0])
+	}
+	return fmt.Sprintf("✅ 已撤销 %d 个 token（%s）", n, args[0])
+}
+
+func (h *CommandHandler) cmdTest(ctx context.Context, t *store.Target) string {
+	res := h.sender.Send(ctx, push.Request{
+		ReqID:   "cmd-test",
+		Target:  t,
+		Message: push.Message{Kind: push.KindText, Content: "✅ QPush 测试消息：通道可用"},
+	})
+	switch res.Status {
+	case store.StatusOK:
+		return "✅ 测试消息已发送"
+	case store.StatusSkippedDisabled:
+		return "⚠️ 未发送：目标未开启主动推送"
+	default:
+		return fmt.Sprintf("❌ 发送失败%s", codeSuffix(res.QQCode))
+	}
+}
+
+func (h *CommandHandler) cmdDoctor(ctx context.Context, t *store.Target) string {
+	rows := [][2]string{}
+	var fallback string
+
+	switch t.Type {
+	case store.TypeUser:
+		info, err := h.client.UserInfo(ctx, t.OpenID)
+		if err != nil {
+			fallback = fmt.Sprintf("查询接口失败%s\n\n%s", codeSuffix(qq.ErrorCode(err)), h.probeFallback(ctx, t))
+			break
+		}
+		rows = append(rows, [2]string{"用户", orDefault(info.Username, "-")})
+		rows = append(rows, [2]string{"主动推送", allowText(info.AllowProactiveMsg)})
+		if info.AllowProactiveMsg != nil {
+			allow := allowFromBool(*info.AllowProactiveMsg)
+			t.AllowProactive = allow
+			t.AllowCheckedAt = time.Now()
+			_ = h.store.UpdateAllow(ctx, t.ID, allow, "api")
+		}
+
+	case store.TypeGroup:
+		st, err := h.client.GroupBotState(ctx, t.OpenID)
+		if err != nil {
+			fallback = fmt.Sprintf("查询接口失败%s\n\n%s", codeSuffix(qq.ErrorCode(err)), h.probeFallback(ctx, t))
+			break
+		}
+		rows = append(rows, [2]string{"机器人角色", orDefault(st.MemberRole, "-")})
+		rows = append(rows, [2]string{"主动推送", allowText(st.AllowProactiveMsg)})
+		rows = append(rows, [2]string{"消息范围", recvSettingText(st.RecvMsgSetting)})
+		if st.AllowProactiveMsg != nil {
+			allow := allowFromBool(*st.AllowProactiveMsg)
+			t.AllowProactive = allow
+			t.AllowCheckedAt = time.Now()
+			_ = h.store.UpdateAllow(ctx, t.ID, allow, "api")
+			if st.RecvMsgSetting != t.RecvMsgSetting {
+				t.RecvMsgSetting = st.RecvMsgSetting
+				_ = h.store.UpdateRecvSetting(ctx, t.ID, st.RecvMsgSetting)
+			}
+		}
+	}
+
+	if fallback != "" {
+		return "## 🩺 通道自检\n\n" + fallback
+	}
+
+	var b strings.Builder
+	b.WriteString("## 🩺 通道自检\n\n")
+	b.WriteString("| 项目 | 状态 |\n| --- | --- |\n")
+	for _, r := range rows {
+		fmt.Fprintf(&b, "| %s | %s |\n", r[0], r[1])
+	}
+
+	if t.AllowProactive == store.AllowOn {
+		b.WriteString("\n可以接收外部推送")
+	} else {
+		b.WriteString("\n**外部推送不会送达。**\n")
+		if t.Type == store.TypeGroup {
+			b.WriteString("- 请在「群设置 → 机器人 → 机器人主动在群聊内发言」中开启")
+		} else {
+			b.WriteString("- 请在机器人资料页开启「允许主动发送」")
+		}
+	}
+	return b.String()
+}
+
+// probeFallback 在状态接口不可用时，用真实探针判定。
+func (h *CommandHandler) probeFallback(ctx context.Context, t *store.Target) string {
+	res := h.sender.Send(ctx, push.Request{
+		ReqID:   "cmd-doctor-probe",
+		Target:  t,
+		Message: push.Message{Kind: push.KindText, Content: "🩺 QPush 自检探针，可忽略"},
+	})
+	switch res.Status {
+	case store.StatusOK:
+		return "探针发送成功：通道可用"
+	case store.StatusSkippedDisabled:
+		return "探针被跳过：目标未开启主动推送"
+	default:
+		return fmt.Sprintf("探针失败%s：无法确认通道状态", codeSuffix(res.QQCode))
+	}
+}
+
+func (h *CommandHandler) cmdStats(ctx context.Context, t *store.Target) string {
+	since := time.Now().Truncate(24 * time.Hour)
+	total, ok, failed, skipped, err := h.store.DeliveryStats(ctx, t.ID, since)
+	if err != nil {
+		return "统计失败，请稍后再试"
+	}
+	tokens, _ := h.store.ListTokensByTarget(ctx, t.ID)
+
+	var b strings.Builder
+	b.WriteString("## 📊 今日统计\n\n| 指标 | 数值 |\n| --- | --- |\n")
+	fmt.Fprintf(&b, "| 投递总数 | %d |\n", total)
+	fmt.Fprintf(&b, "| 成功 | %d |\n", ok)
+	fmt.Fprintf(&b, "| 失败 | %d |\n", failed)
+	fmt.Fprintf(&b, "| 跳过 | %d |\n", skipped)
+	fmt.Fprintf(&b, "| 主动推送 | %s |\n", allowTextState(t.AllowProactive))
+	if t.Type == store.TypeGroup && t.RecvMsgSetting != "" {
+		fmt.Fprintf(&b, "| 消息范围 | %s |\n", recvSettingText(t.RecvMsgSetting))
+	}
+	fmt.Fprintf(&b, "| 有效 token | %d |\n", len(tokens))
+	if t.LastErrorCode != "" {
+		fmt.Fprintf(&b, "| 最近错误 | %s |\n", t.LastErrorCode)
+	}
+	b.WriteString("\n提示：/doctor 可立即复查通道")
+	return b.String()
+}
+
+func (h *CommandHandler) cmdPush(ctx context.Context, t *store.Target, args []string) string {
+	sub := ""
+	if len(args) > 0 {
+		sub = args[0]
+	}
+
+	switch sub {
+	case "list", "":
+		items, err := h.store.RecentDeliveriesByTarget(ctx, t.ID, 10)
+		if err != nil {
+			return "查询失败，请稍后再试"
+		}
+		if len(items) == 0 {
+			return "还没有投递记录"
+		}
+		var b strings.Builder
+		b.WriteString("## 最近投递\n\n")
+		b.WriteString("点下方按钮查看详情，按钮后缀表示状态：\n")
+		b.WriteString("✓ 成功 · ✗ 失败 · ⏭ 未开启推送\n\n")
+		b.WriteString("最近一次：")
+		latest := items[0]
+		fmt.Fprintf(&b, "%s %s%s", latest.ReqID, latest.Status, codeSuffix(latest.QQCode))
+		return b.String()
+
+	case "show":
+		if len(args) < 2 {
+			return "用法：/push show <req_id 或前缀>"
+		}
+		d, err := h.resolveDelivery(ctx, t.ID, args[1])
+		switch {
+		case errors.Is(err, store.ErrAmbiguous):
+			return "该前缀匹配到多条记录，请输入更长的前缀"
+		case errors.Is(err, store.ErrNotFound):
+			return "没有找到该记录"
+		case err != nil:
+			return "查询失败，请稍后再试"
+		}
+		var b strings.Builder
+		b.WriteString("## 投递详情\n\n| 项目 | 值 |\n| --- | --- |\n")
+		fmt.Fprintf(&b, "| req_id | %s |\n", d.ReqID)
+		fmt.Fprintf(&b, "| 状态 | %s |\n", d.Status)
+		fmt.Fprintf(&b, "| 尝试 | %d 次 |\n", d.Attempts)
+		if d.QQCode != "" {
+			fmt.Fprintf(&b, "| 错误码 | %s |\n", d.QQCode)
+		}
+		if d.Error != "" {
+			fmt.Fprintf(&b, "| 原因 | %s |\n", truncateRunes(d.Error, 60))
+		}
+		fmt.Fprintf(&b, "| 时间 | %s |\n", d.CreatedAt.Format("01-02 15:04:05"))
+		return b.String()
+
+	default:
+		return "用法：/push list | /push show <req_id>"
+	}
+}
+
+// permissionWarning 返回权限提醒；通道正常时返回空串。
+func (h *CommandHandler) permissionWarning(ctx context.Context, t *store.Target) string {
+	allow := t.AllowProactive
+	switch t.Type {
+	case store.TypeUser:
+		if info, err := h.client.UserInfo(ctx, t.OpenID); err == nil && info.AllowProactiveMsg != nil {
+			allow = allowFromBool(*info.AllowProactiveMsg)
+		}
+	case store.TypeGroup:
+		if st, err := h.client.GroupBotState(ctx, t.OpenID); err == nil {
+			if st.AllowProactiveMsg != nil {
+				allow = allowFromBool(*st.AllowProactiveMsg)
+			}
+			if st.RecvMsgSetting != "" && st.RecvMsgSetting != t.RecvMsgSetting {
+				t.RecvMsgSetting = st.RecvMsgSetting
+				_ = h.store.UpdateRecvSetting(ctx, t.ID, st.RecvMsgSetting)
+			}
+		}
+	}
+
+	if allow != store.AllowOff {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("⚠️ **当前通道未开启主动推送**，外部消息不会送达。\n")
+	if t.Type == store.TypeGroup {
+		b.WriteString("- 请在「群设置 → 机器人 → 机器人主动在群聊内发言」中开启\n")
+		if t.RecvMsgSetting != "" {
+			fmt.Fprintf(&b, "- 当前消息范围：%s\n", recvSettingText(t.RecvMsgSetting))
+		}
+	} else {
+		b.WriteString("- 请在机器人资料页开启「允许主动发送」\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (h *CommandHandler) reply(ctx context.Context, eventType string, d messageEvent, text string, kb *qq.Keyboard) {
+	targetType, openid := store.TypeUser, d.Author.UserOpenID
+	if eventType == "GROUP_AT_MESSAGE_CREATE" || eventType == "GROUP_MESSAGE_CREATE" {
+		targetType, openid = store.TypeGroup, d.GroupOpenID
+	}
+	target, err := h.store.EnsureTarget(ctx, targetType, openid, "")
+	if err != nil {
+		h.log.Error("回复：写入目标失败", "err", err)
+		return
+	}
+
+	// 群聊可选 @ 发送者：仅 Markdown 支持 <qqbot-at-user id="member_openid" />
+	if targetType == store.TypeGroup {
+		text = withMention(text, d.Author.MemberOpenID, h.mention)
+	}
+
+	// 统一使用 Markdown：平台对「@机器人」场景的纯文本被动回复会自动加 @前缀，
+	// Markdown 不会，因此统一格式可避免不同群之间表现不一致。
+	res := h.sender.Send(ctx, push.Request{
+		ReqID:   "cmd-reply",
+		Target:  target,
+		Message: push.Message{Kind: push.KindMarkdown, Markdown: text, Content: text, Keyboard: kb},
+		Passive: &qq.Passive{MsgID: d.ID, MsgSeq: 1},
+	})
+	if res.Status != store.StatusOK {
+		h.log.Warn("命令回复失败", "status", res.Status, "qq_code", res.QQCode)
+	}
+}
+
+// resolveDelivery 先按完整 req_id 精确匹配，再按前缀查找。
+func (h *CommandHandler) resolveDelivery(ctx context.Context, targetID int64, key string) (*store.Delivery, error) {
+	key = strings.ToLower(strings.TrimSpace(key))
+	if key == "" {
+		return nil, store.ErrNotFound
+	}
+
+	if d, err := h.store.GetDelivery(ctx, key); err == nil {
+		if d.TargetID != targetID {
+			return nil, store.ErrNotFound
+		}
+		return d, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+
+	// 前缀至少 4 位，避免模糊匹配命中过多
+	if len(key) < 4 || !isHex(key) {
+		return nil, store.ErrNotFound
+	}
+	return h.store.FindDeliveryByPrefix(ctx, targetID, key)
+}
+
+// clickCommand 生成可点击指令标签：
+//   - 群聊：cmd-input（点击后插入输入框，需自行发送）
+//   - 私聊：cmd-enter（点击后直接发送）
+//
+// clickCommand 生成可点击指令标签：
+//   - 群聊：cmd-input —— 点击后插入输入框、需用户手动发送，平台据此提供 show
+//     让标签可以只显示短 ID（发送前用户能看到完整命令）
+//   - 私聊：cmd-enter —— 点击即发送，平台刻意只提供 text，让用户先看清要执行什么
+//
+// 这是 QQ 的产品设计，不是实现缺陷，因此不做统一。
+func clickCommand(text, show string, group bool) string {
+	if group {
+		return fmt.Sprintf(`<qqbot-cmd-input text="%s" show="%s" />`, text, show)
+	}
+	return fmt.Sprintf(`<qqbot-cmd-enter text="%s" />`, text)
+}
+
+// statusMark 用单字符表示投递状态，便于塞进按钮标签。
+func statusMark(status string) string {
+	switch status {
+	case store.StatusOK:
+		return " ✓"
+	case store.StatusFailed:
+		return " ✗"
+	case store.StatusSkippedDisabled:
+		return " ⏭"
+	default:
+		return ""
+	}
+}
+
+// truncateLabel 截断按钮文案（最多 n 个字符）。
+func truncateLabel(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+// autoTokenName 为按钮入口自动生成不冲突的别名。
+func (h *CommandHandler) autoTokenName(ctx context.Context, t *store.Target) string {
+	for i := 1; i <= 99; i++ {
+		name := "auto"
+		if i > 1 {
+			name = fmt.Sprintf("auto%d", i)
+		}
+		if _, err := h.store.FindTokenByName(ctx, t.ID, name); errors.Is(err, store.ErrNotFound) {
+			return name
+		}
+	}
+	return "auto"
+}
+
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
+}
+
+func isHex(s string) bool {
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
+		default:
+			return false
+		}
+	}
+	return s != ""
+}
+
+// replyEvent 以互动事件作为被动回复窗口发送消息。
+func (h *CommandHandler) replyEvent(ctx context.Context, t *store.Target, text, interactionID string, kb *qq.Keyboard) {
+	res := h.sender.Send(ctx, push.Request{
+		ReqID:   "cmd-interaction",
+		Target:  t,
+		Message: push.Message{Kind: push.KindMarkdown, Markdown: text, Content: text, Keyboard: kb},
+		Passive: &qq.Passive{EventID: interactionID, MsgSeq: 1},
+	})
+	if res.Status != store.StatusOK {
+		h.log.Warn("互动回复失败", "status", res.Status, "qq_code", res.QQCode)
+	}
+}
+
+// buildKeyboard 为命令生成内联按钮。
+// 群聊限制为管理员可点，避免普通成员触发管理操作。
+func (h *CommandHandler) buildKeyboard(ctx context.Context, t *store.Target, cmd string, args []string) *qq.Keyboard {
+	// 群聊中仅敏感操作（创建/撤销令牌）限制管理员；查询类按钮对所有成员开放
+	perm := func(sensitive bool) *qq.Permission {
+		if t.Type == store.TypeGroup && sensitive {
+			return &qq.Permission{Type: 1}
+		}
+		return &qq.Permission{Type: 2}
+	}
+
+	btn := func(sensitive bool, id, label, data string) qq.Button {
+		return qq.Button{
+			ID:         id,
+			RenderData: qq.RenderData{Label: label, VisitedLabel: label, Style: 1},
+			Action:     qq.ButtonAction{Type: 1, Data: data, Permission: perm(sensitive)},
+		}
+	}
+
+	row := func(bs ...qq.Button) qq.KeyboardRow {
+		return qq.KeyboardRow{Buttons: bs}
+	}
+
+	var rows []qq.KeyboardRow
+
+	switch cmd {
+	case "/help":
+		rows = append(rows,
+			row(btn(true, "b_bind", "创建推送地址", "/bind"), btn(true, "b_list", "令牌列表", "/list")),
+			row(btn(false, "b_doctor", "通道自检", "/doctor"), btn(false, "b_stats", "今日统计", "/stats")),
+			row(btn(false, "b_push", "最近投递", "/push list")),
+		)
+
+	case "/bind":
+		rest, confirmed := splitYes(args)
+		if !confirmed {
+			data := "/bind --yes"
+			if len(rest) > 0 {
+				data = "/bind " + rest[0] + " --yes"
+			}
+			rows = append(rows, row(
+				btn(true, "b_confirm", "确认创建", data),
+				btn(false, "b_cancel", "取消", "/help"),
+			))
+			break
+		}
+		rows = append(rows,
+			row(btn(true, "b_list", "令牌列表", "/list"), btn(false, "b_push", "最近投递", "/push list")),
+			row(btn(false, "b_help", "菜单", "/help")),
+		)
+
+	case "/unbind":
+		rest, confirmed := splitYes(args)
+		if !confirmed {
+			if len(rest) > 0 {
+				rows = append(rows, row(
+					btn(true, "b_confirm", "确认撤销", "/unbind "+rest[0]+" --yes"),
+					btn(false, "b_cancel", "取消", "/list"),
+				))
+			}
+			break
+		}
+		rows = append(rows,
+			row(btn(false, "b_list", "返回列表", "/list"), btn(false, "b_help", "菜单", "/help")),
+		)
+
+	case "/doctor", "/stats":
+		rows = append(rows, row(
+			btn(false, "b_refresh", "刷新", cmd),
+			btn(false, "b_help", "菜单", "/help"),
+		))
+
+	case "/list":
+		if tokens, err := h.store.ListTokensByTarget(ctx, t.ID); err == nil && len(tokens) > 0 {
+			var buttons []qq.Button
+			for i, tk := range tokens {
+				if i >= 4 {
+					break
+				}
+				label := truncateLabel(orDefault(tk.Name, "未命名"), 8)
+				buttons = append(buttons, btn(true, "u_"+label, label+" ✕", "/unbind "+tk.Name))
+				if len(buttons) == 2 {
+					rows = append(rows, qq.KeyboardRow{Buttons: buttons})
+					buttons = nil
+				}
+			}
+			if len(buttons) > 0 {
+				rows = append(rows, qq.KeyboardRow{Buttons: buttons})
+			}
+		}
+		rows = append(rows, row(
+			btn(true, "b_bind", "新建地址", "/bind"),
+			btn(false, "b_help", "菜单", "/help"),
+		))
+
+	case "/push":
+		sub := ""
+		if len(args) > 0 {
+			sub = args[0]
+		}
+
+		if sub == "show" {
+			refreshData := "/push list"
+			if len(args) > 1 {
+				refreshData = "/push show " + args[1]
+			}
+			rows = append(rows,
+				row(btn(false, "b_refresh", "刷新", refreshData), btn(false, "b_list", "返回列表", "/push list")),
+				row(btn(false, "b_help", "菜单", "/help")),
+			)
+			break
+		}
+
+		items, err := h.store.RecentDeliveriesByTarget(ctx, t.ID, 4)
+		if err == nil && len(items) > 0 {
+			var buttons []qq.Button
+			for i, d := range items {
+				short := shortID(d.ReqID)
+				buttons = append(buttons, btn(false, "b_"+short, short+statusMark(d.Status), "/push show "+short))
+				if len(buttons) == 2 || i == len(items)-1 {
+					rows = append(rows, qq.KeyboardRow{Buttons: buttons})
+					buttons = nil
+				}
+			}
+		}
+		rows = append(rows, row(
+			btn(false, "b_refresh", "刷新", "/push list"),
+			btn(false, "b_help", "菜单", "/help"),
+		))
+	}
+
+	if len(rows) == 0 || len(rows) > 3 {
+		return nil
+	}
+	return &qq.Keyboard{Content: qq.KeyboardContent{Rows: rows}}
+}
+
+// withMention 在群聊回复中插入 @ 标签（官方仅 markdown 支持）。
+func withMention(text, memberOpenID string, enabled bool) string {
+	if !enabled || memberOpenID == "" {
+		return text
+	}
+	return `<qqbot-at-user id="` + memberOpenID + `" />` + "\n\n" + text
+}
+
+// ---- 解析与格式化 ----
+
+// needsAdmin 标记需要群管理员权限的命令。
+func needsAdmin(cmd string) bool {
+	return cmd == "/bind" || cmd == "/unbind"
+}
+
+// splitYes 分离确认标记 --yes。
+func splitYes(args []string) (rest []string, yes bool) {
+	for _, a := range args {
+		if a == "--yes" {
+			yes = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return rest, yes
+}
+
+func atMe(d messageEvent) bool {
+	for _, m := range d.Mentions {
+		if m.IsYou {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanContent(s string) string {
+	return strings.TrimSpace(reMention.ReplaceAllString(s, ""))
+}
+
+func splitCommand(s string) (string, []string) {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return "", nil
+	}
+	cmd := strings.ToLower(fields[0])
+	// 兼容 "/bind@机器人" 形式
+	if i := strings.Index(cmd, "@"); i > 0 {
+		cmd = cmd[:i]
+	}
+	return cmd, fields[1:]
+}
+
+func sanitizeName(s string) string {
+	if len(s) > 16 {
+		s = s[:16]
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func allowText(b *bool) string {
+	if b == nil {
+		return "未知（接口未返回）"
+	}
+	if *b {
+		return "已开启"
+	}
+	return "已关闭"
+}
+
+func allowTextState(v int) string {
+	switch v {
+	case store.AllowOn:
+		return "已开启"
+	case store.AllowOff:
+		return "已关闭"
+	default:
+		return "未知"
+	}
+}
+
+func allowFromBool(v bool) int {
+	if v {
+		return store.AllowOn
+	}
+	return store.AllowOff
+}
+
+func recvSettingText(s string) string {
+	switch s {
+	case "all":
+		return "全量接收（all）"
+	case "only_mention":
+		return "仅 @ 机器人（only_mention）"
+	case "mention_and_context":
+		return "最近 10 条（mention_and_context）"
+	case "":
+		return "未设置"
+	default:
+		return s
+	}
+}
+
+func codeSuffix(code string) string {
+	if code == "" {
+		return ""
+	}
+	return "（" + code + "）"
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+const helpText = `## QPush
+
+点下方按钮即可使用，无需输入命令。
+
+需要自定义推送别名时，直接发送 /bind <别名>。`

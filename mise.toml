@@ -1,0 +1,41 @@
+# QPush 开发环境定义
+# mise 会根据此文件安装工具并加载环境变量
+
+[tools]
+go = "1.27"
+
+[env]
+# 从 .env（dotenv 格式）加载变量，无需在 shell 中手动 source
+_.file = ".env"
+
+[tasks.serve]
+description = "启动 QPush 服务"
+run = "go run ./cmd/qpush serve"
+
+[tasks.build]
+description = "编译二进制到 bin/qpush"
+run = "go build -o bin/qpush ./cmd/qpush"
+
+[tasks.migrate]
+description = "初始化 / 迁移数据库"
+run = "go run ./cmd/qpush migrate"
+
+[tasks.fmt]
+description = "格式化 Go 代码"
+run = "go fmt ./..."
+
+[tasks.vet]
+description = "静态检查"
+run = "go vet ./..."
+
+[tasks.test]
+description = "运行测试"
+run = "go test ./..."
+
+[tasks.tidy]
+description = "整理依赖"
+run = "go mod tidy"
+
+[tasks.doctor]
+description = "检查 mise 环境与 Go 工具链"
+run = "mise doctor && go version"

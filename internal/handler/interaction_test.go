@@ -1,0 +1,244 @@
+package handler
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"qpush/internal/store"
+)
+
+func newTestHandler(t *testing.T) (*CommandHandler, *store.Store) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("打开测试库失败: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return &CommandHandler{store: st}, st
+}
+
+func TestBuildKeyboardHelp(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+	kb := h.buildKeyboard(ctx, group, "/help", nil)
+	if kb == nil {
+		t.Fatal("help 键盘不应为空")
+	}
+	if len(kb.Content.Rows) < 2 || len(kb.Content.Rows) > 3 {
+		t.Fatalf("help 键盘行数应在 2-3 之间, 得到 %d", len(kb.Content.Rows))
+	}
+
+	var bindPerm, doctorPerm int
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if len([]rune(b.RenderData.Label)) > 10 {
+				t.Fatalf("按钮文案超过 10 字符: %s", b.RenderData.Label)
+			}
+			switch b.Action.Data {
+			case "/bind":
+				bindPerm = b.Action.Permission.Type
+			case "/doctor":
+				doctorPerm = b.Action.Permission.Type
+			}
+		}
+	}
+	if bindPerm != 1 {
+		t.Fatalf("创建令牌按钮应仅管理员可点, 得到 %d", bindPerm)
+	}
+	if doctorPerm != 2 {
+		t.Fatalf("查询类按钮应对所有人开放, 得到 %d", doctorPerm)
+	}
+
+	user, _ := st.EnsureTarget(ctx, store.TypeUser, "U1", "")
+	kb = h.buildKeyboard(ctx, user, "/help", nil)
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if b.Action.Permission.Type != 2 {
+				t.Fatal("私聊按钮应对所有人可见")
+			}
+		}
+	}
+}
+
+func TestBuildKeyboardPushList(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+	for _, id := range []string{"aaaa11112222", "bbbb33334444", "cccc55556666"} {
+		if err := st.CreateDelivery(ctx, &store.Delivery{
+			ReqID: id, TargetID: group.ID, SourceFormat: "native",
+			Status: store.StatusOK, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kb := h.buildKeyboard(ctx, group, "/push", []string{"list"})
+	if kb == nil {
+		t.Fatal("push 键盘不应为空")
+	}
+
+	var detail int
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if b.Action.Data == "/push show aaaa1111" {
+				detail++
+			}
+		}
+	}
+	if detail != 1 {
+		t.Fatalf("应生成详情按钮, 得到 %d", detail)
+	}
+	if len(kb.Content.Rows) > 3 {
+		t.Fatalf("键盘行数过多: %d", len(kb.Content.Rows))
+	}
+}
+
+func TestBuildKeyboardDetail(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+	kb := h.buildKeyboard(ctx, group, "/push", []string{"show", "abcd1234"})
+	if kb == nil {
+		t.Fatal("详情页键盘不应为空")
+	}
+
+	var hasRefresh, hasBack bool
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if b.Action.Data == "/push show abcd1234" {
+				hasRefresh = true
+			}
+			if b.Action.Data == "/push list" {
+				hasBack = true
+			}
+		}
+	}
+	if !hasRefresh || !hasBack {
+		t.Fatalf("详情页应含刷新与返回列表: refresh=%v back=%v", hasRefresh, hasBack)
+	}
+	if len(kb.Content.Rows) > 3 {
+		t.Fatalf("行数过多: %d", len(kb.Content.Rows))
+	}
+}
+
+func TestBuildKeyboardListUnbind(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+	raw, _ := store.NewRawToken()
+	if _, err := st.CreateToken(ctx, group.ID, "alert", raw); err != nil {
+		t.Fatal(err)
+	}
+
+	kb := h.buildKeyboard(ctx, group, "/list", nil)
+	if kb == nil {
+		t.Fatal("list 键盘不应为空")
+	}
+
+	var found bool
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if b.Action.Data == "/unbind alert" {
+				found = true
+				if len([]rune(b.RenderData.Label)) > 10 {
+					t.Fatalf("撤销按钮文案超长: %s", b.RenderData.Label)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("应生成 /unbind alert 按钮")
+	}
+}
+
+func TestStatusMark(t *testing.T) {
+	cases := map[string]string{
+		store.StatusOK:              " ✓",
+		store.StatusFailed:          " ✗",
+		store.StatusSkippedDisabled: " ⏭",
+	}
+	for in, want := range cases {
+		if got := statusMark(in); got != want {
+			t.Errorf("statusMark(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBindConfirmFlow(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+
+	// 未确认：只给「确认创建 / 取消」
+	kb := h.buildKeyboard(ctx, group, "/bind", nil)
+	var confirmData string
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if b.Action.Data == "/bind --yes" {
+				confirmData = b.Action.Data
+				if b.Action.Permission.Type != 1 {
+					t.Fatal("确认按钮应仅管理员可点")
+				}
+			}
+		}
+	}
+	if confirmData == "" {
+		t.Fatal("未确认时缺少 /bind --yes 按钮")
+	}
+
+	// 已确认：不再出现确认按钮
+	kb = h.buildKeyboard(ctx, group, "/bind", []string{"--yes"})
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if b.Action.Data == "/bind --yes" {
+				t.Fatal("已确认后不应再出现确认按钮")
+			}
+		}
+	}
+}
+
+func TestUnbindConfirmFlow(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+	raw, _ := store.NewRawToken()
+	if _, err := st.CreateToken(ctx, group.ID, "alert", raw); err != nil {
+		t.Fatal(err)
+	}
+
+	kb := h.buildKeyboard(ctx, group, "/unbind", []string{"alert"})
+	var found bool
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if b.Action.Data == "/unbind alert --yes" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("撤销应要求二次确认")
+	}
+}
+
+func TestNeedsAdmin(t *testing.T) {
+	for _, cmd := range []string{"/bind", "/unbind"} {
+		if !needsAdmin(cmd) {
+			t.Errorf("%s 应需要管理员权限", cmd)
+		}
+	}
+	for _, cmd := range []string{"/help", "/doctor", "/stats", "/list", "/push", "/test"} {
+		if needsAdmin(cmd) {
+			t.Errorf("%s 不应需要管理员权限", cmd)
+		}
+	}
+}
