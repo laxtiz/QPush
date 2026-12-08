@@ -104,7 +104,7 @@ func (h *CommandHandler) handle(ctx context.Context, ev event.Event) {
 	}
 
 	// 仅敏感命令需要群管理员权限；查询类命令对所有人开放
-	if isGroup && needsAdmin(cmd) && !groupAdminRoles[d.Author.MemberRole] {
+	if isGroup && needsAdmin(cmd, args) && !groupAdminRoles[d.Author.MemberRole] {
 		h.reply(ctx, ev.T, d, "⚠️ 只有群主或管理员可以执行该命令", nil)
 		return
 	}
@@ -131,14 +131,11 @@ func (h *CommandHandler) exec(ctx context.Context, t *store.Target, cmd string, 
 	case "/help":
 		return helpText
 
-	case "/bind":
-		return h.cmdBind(ctx, t, args)
+	case "/addr":
+		return h.execAddr(ctx, t, args)
 
-	case "/list":
-		return h.cmdList(ctx, t)
-
-	case "/unbind":
-		return h.cmdUnbind(ctx, t, args)
+	case "/msg":
+		return h.execMsg(ctx, t, args)
 
 	case "/test":
 		return h.cmdTest(ctx, t)
@@ -149,15 +146,46 @@ func (h *CommandHandler) exec(ctx context.Context, t *store.Target, cmd string, 
 	case "/stats":
 		return h.cmdStats(ctx, t)
 
-	case "/push":
-		return h.cmdPush(ctx, t, args)
-
 	default:
 		return "未知命令，发送 /help 查看可用命令"
 	}
 }
 
-func (h *CommandHandler) cmdBind(ctx context.Context, t *store.Target, args []string) string {
+// execAddr 分发地址管理子命令：/addr [list] | /addr create [别名] | /addr revoke <别名>
+func (h *CommandHandler) execAddr(ctx context.Context, t *store.Target, args []string) string {
+	sub := "list"
+	if len(args) > 0 {
+		sub, args = args[0], args[1:]
+	}
+	switch sub {
+	case "list":
+		return h.cmdAddrList(ctx, t)
+	case "create":
+		return h.cmdAddrCreate(ctx, t, args)
+	case "revoke":
+		return h.cmdAddrRevoke(ctx, t, args)
+	default:
+		return "用法：/addr [list] | /addr create [别名] | /addr revoke <别名>"
+	}
+}
+
+// execMsg 分发消息管理子命令：/msg [list] | /msg show <req_id>
+func (h *CommandHandler) execMsg(ctx context.Context, t *store.Target, args []string) string {
+	sub := "list"
+	if len(args) > 0 {
+		sub, args = args[0], args[1:]
+	}
+	switch sub {
+	case "list":
+		return h.cmdMsgList(ctx, t)
+	case "show":
+		return h.cmdMsgShow(ctx, t, args)
+	default:
+		return "用法：/msg [list] | /msg show <req_id>"
+	}
+}
+
+func (h *CommandHandler) cmdAddrCreate(ctx context.Context, t *store.Target, args []string) string {
 	rest, confirmed := splitYes(args)
 
 	name := ""
@@ -172,20 +200,20 @@ func (h *CommandHandler) cmdBind(ctx context.Context, t *store.Target, args []st
 	}
 
 	if !confirmed {
-		return fmt.Sprintf("⚠️ **确认创建推送地址？**\n\n- 别名：%s\n- 创建后可随时在「令牌列表」中撤销\n\n点下方按钮确认。", name)
+		return fmt.Sprintf("⚠️ **确认创建推送地址？**\n\n- 别名：%s\n- 创建后可随时在「推送地址列表」中撤销\n\n点下方按钮确认。", name)
 	}
 
 	if _, err := h.store.FindTokenByName(ctx, t.ID, name); err == nil {
-		return fmt.Sprintf("⚠️ 已存在名为 %s 的 token，如需重建请先 /unbind %s", name, name)
+		return fmt.Sprintf("⚠️ 已存在名为 %s 的推送地址，如需重建请先 /addr revoke %s", name, name)
 	}
 
 	raw, err := store.NewRawToken()
 	if err != nil {
-		return "生成 token 失败，请稍后再试"
+		return "生成推送地址失败，请稍后再试"
 	}
 	if _, err := h.store.CreateToken(ctx, t.ID, name, raw); err != nil {
-		h.log.Error("创建 token 失败", "err", err)
-		return "创建 token 失败，请稍后再试"
+		h.log.Error("创建推送地址失败", "err", err)
+		return "创建推送地址失败，请稍后再试"
 	}
 
 	base := h.baseURL
@@ -194,9 +222,9 @@ func (h *CommandHandler) cmdBind(ctx context.Context, t *store.Target, args []st
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "✅ **绑定成功**\n")
-	fmt.Fprintf(&b, "- 别名：%s\n", name)
-	fmt.Fprintf(&b, "- 地址：%s/h/%s\n\n", base, raw)
+	fmt.Fprintf(&b, "✅ **已创建推送地址**\n\n")
+	fmt.Fprintf(&b, "别名：%s\n\n", name)
+	fmt.Fprintf(&b, "```\n%s/h/%s\n```\n\n", base, raw)
 	if warn := h.permissionWarning(ctx, t); warn != "" {
 		b.WriteString(warn)
 	} else {
@@ -205,35 +233,35 @@ func (h *CommandHandler) cmdBind(ctx context.Context, t *store.Target, args []st
 	return b.String()
 }
 
-func (h *CommandHandler) cmdList(ctx context.Context, t *store.Target) string {
+func (h *CommandHandler) cmdAddrList(ctx context.Context, t *store.Target) string {
 	items, err := h.store.ListTokensByTarget(ctx, t.ID)
 	if err != nil {
 		return "查询失败，请稍后再试"
 	}
 	if len(items) == 0 {
-		return "当前通道还没有 token，发送 /bind <别名> 创建"
+		return "当前通道还没有推送地址，发送 /addr create <别名> 创建"
 	}
 
 	var b strings.Builder
-	b.WriteString("## 当前通道 token\n\n")
+	b.WriteString("## 当前通道的推送地址\n\n")
 	b.WriteString("| 别名 | 前缀 | 创建 |\n| --- | --- | --- |\n")
 	for _, it := range items {
 		fmt.Fprintf(&b, "| %s | %s… | %s |\n",
 			orDefault(it.Name, "未命名"), it.TokenHint, it.CreatedAt.Format("01-02 15:04"))
 	}
-	b.WriteString("\n点下方按钮可撤销对应令牌")
+	b.WriteString("\n点下方按钮可撤销对应推送地址")
 	return b.String()
 }
 
-func (h *CommandHandler) cmdUnbind(ctx context.Context, t *store.Target, args []string) string {
+func (h *CommandHandler) cmdAddrRevoke(ctx context.Context, t *store.Target, args []string) string {
 	rest, confirmed := splitYes(args)
 	if len(rest) == 0 {
-		return "用法：/unbind <别名>"
+		return "用法：/addr revoke <别名>"
 	}
 	name := rest[0]
 
 	if !confirmed {
-		return fmt.Sprintf("⚠️ **确认撤销令牌？**\n\n- 别名：%s\n- 撤销后使用该地址的外部推送会立即失效\n\n点下方按钮确认。", name)
+		return fmt.Sprintf("⚠️ **确认撤销推送地址？**\n\n- 别名：%s\n- 撤销后使用该地址的外部推送会立即失效\n\n点下方按钮确认。", name)
 	}
 
 	n, err := h.store.RevokeTokensByName(ctx, t.ID, name)
@@ -241,25 +269,65 @@ func (h *CommandHandler) cmdUnbind(ctx context.Context, t *store.Target, args []
 		return "撤销失败，请稍后再试"
 	}
 	if n == 0 {
-		return fmt.Sprintf("没有找到名为 %s 的有效 token", args[0])
+		return fmt.Sprintf("没有找到名为 %s 的有效推送地址", name)
 	}
-	return fmt.Sprintf("✅ 已撤销 %d 个 token（%s）", n, args[0])
+	return fmt.Sprintf("✅ 已撤销 %d 个推送地址（%s）", n, name)
 }
 
 func (h *CommandHandler) cmdTest(ctx context.Context, t *store.Target) string {
+	msg := push.Message{Kind: push.KindText, Content: "✅ QPush 测试消息：通道可用"}
+	if h.client != nil {
+		if me, err := h.client.Me(ctx); err != nil {
+			h.log.Warn("测试消息：获取机器人信息失败，改用纯文本", "err", err)
+		} else if card, ok := testCard(me); ok {
+			msg = push.Message{Kind: push.KindCard, Card: card}
+		}
+	}
+
 	res := h.sender.Send(ctx, push.Request{
 		ReqID:   "cmd-test",
 		Target:  t,
-		Message: push.Message{Kind: push.KindText, Content: "✅ QPush 测试消息：通道可用"},
+		Message: msg,
 	})
 	switch res.Status {
 	case store.StatusOK:
+		if res.Fallback {
+			return "✅ 测试消息已发送（卡片失败，已降级为纯文本）"
+		}
 		return "✅ 测试消息已发送"
 	case store.StatusSkippedDisabled:
 		return "⚠️ 未发送：目标未开启主动推送"
 	default:
 		return fmt.Sprintf("❌ 发送失败%s", codeSuffix(res.QQCode))
 	}
+}
+
+// testCard 用机器人自身的头像与分享地址组装测试卡片。
+// 头像 CDN 可能返回 http 链接（实机即如此），这里升级为 https 后再使用；
+// 任一链接缺失或不是 https 时返回 false，由调用方回退为纯文本。
+func testCard(me *qq.BotInfo) (*push.Card, bool) {
+	if me == nil {
+		return nil, false
+	}
+	pic := httpsURL(me.Avatar)
+	if !strings.HasPrefix(pic, "https://") || !strings.HasPrefix(me.ShareURL, "https://") {
+		return nil, false
+	}
+	return &push.Card{
+		Type:        "tuwen",
+		Title:       "QPush 测试消息",
+		Description: "✅ 主动推送通道可用。点击卡片可以添加机器人。",
+		URL:         me.ShareURL,
+		PicURL:      pic,
+	}, true
+}
+
+// httpsURL 把 http 链接升级为 https。
+func httpsURL(u string) string {
+	if strings.HasPrefix(u, "http://") {
+		return "https://" + strings.TrimPrefix(u, "http://")
+	}
+	return u
 }
 
 func (h *CommandHandler) cmdDoctor(ctx context.Context, t *store.Target) string {
@@ -362,7 +430,7 @@ func (h *CommandHandler) cmdStats(ctx context.Context, t *store.Target) string {
 	if t.Type == store.TypeGroup && t.RecvMsgSetting != "" {
 		fmt.Fprintf(&b, "| 消息范围 | %s |\n", recvSettingText(t.RecvMsgSetting))
 	}
-	fmt.Fprintf(&b, "| 有效 token | %d |\n", len(tokens))
+	fmt.Fprintf(&b, "| 有效推送地址 | %d |\n", len(tokens))
 	if t.LastErrorCode != "" {
 		fmt.Fprintf(&b, "| 最近错误 | %s |\n", t.LastErrorCode)
 	}
@@ -370,60 +438,50 @@ func (h *CommandHandler) cmdStats(ctx context.Context, t *store.Target) string {
 	return b.String()
 }
 
-func (h *CommandHandler) cmdPush(ctx context.Context, t *store.Target, args []string) string {
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
+func (h *CommandHandler) cmdMsgList(ctx context.Context, t *store.Target) string {
+	items, err := h.store.RecentDeliveriesByTarget(ctx, t.ID, 10)
+	if err != nil {
+		return "查询失败，请稍后再试"
 	}
-
-	switch sub {
-	case "list", "":
-		items, err := h.store.RecentDeliveriesByTarget(ctx, t.ID, 10)
-		if err != nil {
-			return "查询失败，请稍后再试"
-		}
-		if len(items) == 0 {
-			return "还没有投递记录"
-		}
-		var b strings.Builder
-		b.WriteString("## 最近投递\n\n")
-		b.WriteString("点下方按钮查看详情，按钮后缀表示状态：\n")
-		b.WriteString("✓ 成功 · ✗ 失败 · ⏭ 未开启推送\n\n")
-		b.WriteString("最近一次：")
-		latest := items[0]
-		fmt.Fprintf(&b, "%s %s%s", latest.ReqID, latest.Status, codeSuffix(latest.QQCode))
-		return b.String()
-
-	case "show":
-		if len(args) < 2 {
-			return "用法：/push show <req_id 或前缀>"
-		}
-		d, err := h.resolveDelivery(ctx, t.ID, args[1])
-		switch {
-		case errors.Is(err, store.ErrAmbiguous):
-			return "该前缀匹配到多条记录，请输入更长的前缀"
-		case errors.Is(err, store.ErrNotFound):
-			return "没有找到该记录"
-		case err != nil:
-			return "查询失败，请稍后再试"
-		}
-		var b strings.Builder
-		b.WriteString("## 投递详情\n\n| 项目 | 值 |\n| --- | --- |\n")
-		fmt.Fprintf(&b, "| req_id | %s |\n", d.ReqID)
-		fmt.Fprintf(&b, "| 状态 | %s |\n", d.Status)
-		fmt.Fprintf(&b, "| 尝试 | %d 次 |\n", d.Attempts)
-		if d.QQCode != "" {
-			fmt.Fprintf(&b, "| 错误码 | %s |\n", d.QQCode)
-		}
-		if d.Error != "" {
-			fmt.Fprintf(&b, "| 原因 | %s |\n", truncateRunes(d.Error, 60))
-		}
-		fmt.Fprintf(&b, "| 时间 | %s |\n", d.CreatedAt.Format("01-02 15:04:05"))
-		return b.String()
-
-	default:
-		return "用法：/push list | /push show <req_id>"
+	if len(items) == 0 {
+		return "还没有投递记录"
 	}
+	var b strings.Builder
+	b.WriteString("## 最近投递\n\n")
+	b.WriteString("点下方按钮查看详情，按钮后缀表示状态：\n")
+	b.WriteString("✓ 成功 · ✗ 失败 · ⏭ 未开启推送\n\n")
+	b.WriteString("最近一次：")
+	latest := items[0]
+	fmt.Fprintf(&b, "%s %s%s", latest.ReqID, latest.Status, codeSuffix(latest.QQCode))
+	return b.String()
+}
+
+func (h *CommandHandler) cmdMsgShow(ctx context.Context, t *store.Target, args []string) string {
+	if len(args) == 0 {
+		return "用法：/msg show <req_id 或前缀>"
+	}
+	d, err := h.resolveDelivery(ctx, t.ID, args[0])
+	switch {
+	case errors.Is(err, store.ErrAmbiguous):
+		return "该前缀匹配到多条记录，请输入更长的前缀"
+	case errors.Is(err, store.ErrNotFound):
+		return "没有找到该记录"
+	case err != nil:
+		return "查询失败，请稍后再试"
+	}
+	var b strings.Builder
+	b.WriteString("## 投递详情\n\n| 项目 | 值 |\n| --- | --- |\n")
+	fmt.Fprintf(&b, "| req_id | %s |\n", d.ReqID)
+	fmt.Fprintf(&b, "| 状态 | %s |\n", d.Status)
+	fmt.Fprintf(&b, "| 尝试 | %d 次 |\n", d.Attempts)
+	if d.QQCode != "" {
+		fmt.Fprintf(&b, "| 错误码 | %s |\n", d.QQCode)
+	}
+	if d.Error != "" {
+		fmt.Fprintf(&b, "| 原因 | %s |\n", truncateRunes(d.Error, 60))
+	}
+	fmt.Fprintf(&b, "| 时间 | %s |\n", d.CreatedAt.Format("01-02 15:04:05"))
+	return b.String()
 }
 
 // permissionWarning 返回权限提醒；通道正常时返回空串。
@@ -603,7 +661,7 @@ func (h *CommandHandler) replyEvent(ctx context.Context, t *store.Target, text, 
 // buildKeyboard 为命令生成内联按钮。
 // 群聊限制为管理员可点，避免普通成员触发管理操作。
 func (h *CommandHandler) buildKeyboard(ctx context.Context, t *store.Target, cmd string, args []string) *qq.Keyboard {
-	// 群聊中仅敏感操作（创建/撤销令牌）限制管理员；查询类按钮对所有成员开放
+	// 群聊中仅敏感操作（创建/撤销推送地址）限制管理员；查询类按钮对所有成员开放
 	perm := func(sensitive bool) *qq.Permission {
 		if t.Type == store.TypeGroup && sensitive {
 			return &qq.Permission{Type: 1}
@@ -628,86 +686,87 @@ func (h *CommandHandler) buildKeyboard(ctx context.Context, t *store.Target, cmd
 	switch cmd {
 	case "/help":
 		rows = append(rows,
-			row(btn(true, "b_bind", "创建推送地址", "/bind"), btn(true, "b_list", "令牌列表", "/list")),
+			row(btn(true, "b_bind", "创建推送地址", "/addr create"), btn(true, "b_list", "推送地址列表", "/addr list")),
 			row(btn(false, "b_doctor", "通道自检", "/doctor"), btn(false, "b_stats", "今日统计", "/stats")),
-			row(btn(false, "b_push", "最近投递", "/push list")),
+			row(btn(false, "b_push", "最近投递", "/msg list")),
 		)
 
-	case "/bind":
-		rest, confirmed := splitYes(args)
-		if !confirmed {
-			data := "/bind --yes"
-			if len(rest) > 0 {
-				data = "/bind " + rest[0] + " --yes"
+	case "/addr":
+		sub := "list"
+		if len(args) > 0 {
+			sub = args[0]
+		}
+		switch sub {
+		case "create":
+			rest, confirmed := splitYes(args[1:])
+			if !confirmed {
+				data := "/addr create --yes"
+				if len(rest) > 0 {
+					data = "/addr create " + rest[0] + " --yes"
+				}
+				rows = append(rows, row(
+					btn(true, "b_confirm", "确认创建", data),
+					btn(false, "b_cancel", "取消", "/help"),
+				))
+				break
+			}
+			rows = append(rows,
+				row(btn(true, "b_list", "推送地址列表", "/addr list"), btn(false, "b_push", "最近投递", "/msg list")),
+				row(btn(false, "b_help", "菜单", "/help")),
+			)
+
+		case "revoke":
+			rest, confirmed := splitYes(args[1:])
+			if !confirmed {
+				if len(rest) > 0 {
+					rows = append(rows, row(
+						btn(true, "b_confirm", "确认撤销", "/addr revoke "+rest[0]+" --yes"),
+						btn(false, "b_cancel", "取消", "/addr list"),
+					))
+				}
+				break
+			}
+			rows = append(rows,
+				row(btn(false, "b_list", "返回列表", "/addr list"), btn(false, "b_help", "菜单", "/help")),
+			)
+
+		default: // list
+			if tokens, err := h.store.ListTokensByTarget(ctx, t.ID); err == nil && len(tokens) > 0 {
+				var buttons []qq.Button
+				for i, tk := range tokens {
+					if i >= 4 {
+						break
+					}
+					label := truncateLabel(orDefault(tk.Name, "未命名"), 8)
+					buttons = append(buttons, btn(true, "u_"+label, label+" ✕", "/addr revoke "+tk.Name))
+					if len(buttons) == 2 {
+						rows = append(rows, qq.KeyboardRow{Buttons: buttons})
+						buttons = nil
+					}
+				}
+				if len(buttons) > 0 {
+					rows = append(rows, qq.KeyboardRow{Buttons: buttons})
+				}
 			}
 			rows = append(rows, row(
-				btn(true, "b_confirm", "确认创建", data),
-				btn(false, "b_cancel", "取消", "/help"),
+				btn(true, "b_bind", "新建推送地址", "/addr create"),
+				btn(false, "b_help", "菜单", "/help"),
 			))
-			break
 		}
-		rows = append(rows,
-			row(btn(true, "b_list", "令牌列表", "/list"), btn(false, "b_push", "最近投递", "/push list")),
-			row(btn(false, "b_help", "菜单", "/help")),
-		)
 
-	case "/unbind":
-		rest, confirmed := splitYes(args)
-		if !confirmed {
-			if len(rest) > 0 {
-				rows = append(rows, row(
-					btn(true, "b_confirm", "确认撤销", "/unbind "+rest[0]+" --yes"),
-					btn(false, "b_cancel", "取消", "/list"),
-				))
-			}
-			break
-		}
-		rows = append(rows,
-			row(btn(false, "b_list", "返回列表", "/list"), btn(false, "b_help", "菜单", "/help")),
-		)
-
-	case "/doctor", "/stats":
-		rows = append(rows, row(
-			btn(false, "b_refresh", "刷新", cmd),
-			btn(false, "b_help", "菜单", "/help"),
-		))
-
-	case "/list":
-		if tokens, err := h.store.ListTokensByTarget(ctx, t.ID); err == nil && len(tokens) > 0 {
-			var buttons []qq.Button
-			for i, tk := range tokens {
-				if i >= 4 {
-					break
-				}
-				label := truncateLabel(orDefault(tk.Name, "未命名"), 8)
-				buttons = append(buttons, btn(true, "u_"+label, label+" ✕", "/unbind "+tk.Name))
-				if len(buttons) == 2 {
-					rows = append(rows, qq.KeyboardRow{Buttons: buttons})
-					buttons = nil
-				}
-			}
-			if len(buttons) > 0 {
-				rows = append(rows, qq.KeyboardRow{Buttons: buttons})
-			}
-		}
-		rows = append(rows, row(
-			btn(true, "b_bind", "新建地址", "/bind"),
-			btn(false, "b_help", "菜单", "/help"),
-		))
-
-	case "/push":
-		sub := ""
+	case "/msg":
+		sub := "list"
 		if len(args) > 0 {
 			sub = args[0]
 		}
 
 		if sub == "show" {
-			refreshData := "/push list"
+			refreshData := "/msg list"
 			if len(args) > 1 {
-				refreshData = "/push show " + args[1]
+				refreshData = "/msg show " + args[1]
 			}
 			rows = append(rows,
-				row(btn(false, "b_refresh", "刷新", refreshData), btn(false, "b_list", "返回列表", "/push list")),
+				row(btn(false, "b_refresh", "刷新", refreshData), btn(false, "b_list", "返回列表", "/msg list")),
 				row(btn(false, "b_help", "菜单", "/help")),
 			)
 			break
@@ -718,7 +777,7 @@ func (h *CommandHandler) buildKeyboard(ctx context.Context, t *store.Target, cmd
 			var buttons []qq.Button
 			for i, d := range items {
 				short := shortID(d.ReqID)
-				buttons = append(buttons, btn(false, "b_"+short, short+statusMark(d.Status), "/push show "+short))
+				buttons = append(buttons, btn(false, "b_"+short, short+statusMark(d.Status), "/msg show "+short))
 				if len(buttons) == 2 || i == len(items)-1 {
 					rows = append(rows, qq.KeyboardRow{Buttons: buttons})
 					buttons = nil
@@ -726,7 +785,19 @@ func (h *CommandHandler) buildKeyboard(ctx context.Context, t *store.Target, cmd
 			}
 		}
 		rows = append(rows, row(
-			btn(false, "b_refresh", "刷新", "/push list"),
+			btn(false, "b_refresh", "刷新", "/msg list"),
+			btn(false, "b_help", "菜单", "/help"),
+		))
+
+	case "/doctor":
+		rows = append(rows,
+			row(btn(false, "b_test", "测试主动推送", "/test")),
+			row(btn(false, "b_refresh", "刷新", cmd), btn(false, "b_help", "菜单", "/help")),
+		)
+
+	case "/stats":
+		rows = append(rows, row(
+			btn(false, "b_refresh", "刷新", cmd),
 			btn(false, "b_help", "菜单", "/help"),
 		))
 	}
@@ -747,9 +818,17 @@ func withMention(text, memberOpenID string, enabled bool) string {
 
 // ---- 解析与格式化 ----
 
-// needsAdmin 标记需要群管理员权限的命令。
-func needsAdmin(cmd string) bool {
-	return cmd == "/bind" || cmd == "/unbind"
+// needsAdmin 标记需要群管理员权限的命令：
+// 地址的创建与撤销会改变推送入口，其余子命令只读。
+func needsAdmin(cmd string, args []string) bool {
+	if cmd != "/addr" {
+		return false
+	}
+	sub := "list"
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	return sub == "create" || sub == "revoke"
 }
 
 // splitYes 分离确认标记 --yes。
@@ -783,7 +862,7 @@ func splitCommand(s string) (string, []string) {
 		return "", nil
 	}
 	cmd := strings.ToLower(fields[0])
-	// 兼容 "/bind@机器人" 形式
+	// 兼容 "/addr@机器人" 形式
 	if i := strings.Index(cmd, "@"); i > 0 {
 		cmd = cmd[:i]
 	}
@@ -873,4 +952,4 @@ const helpText = `## QPush
 
 点下方按钮即可使用，无需输入命令。
 
-需要自定义推送别名时，直接发送 /bind <别名>。`
+需要自定义推送别名时，直接发送 /addr create <别名>。`

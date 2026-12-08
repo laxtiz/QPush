@@ -39,7 +39,7 @@ func TestBuildKeyboardHelp(t *testing.T) {
 				t.Fatalf("按钮文案超过 10 字符: %s", b.RenderData.Label)
 			}
 			switch b.Action.Data {
-			case "/bind":
+			case "/addr create":
 				bindPerm = b.Action.Permission.Type
 			case "/doctor":
 				doctorPerm = b.Action.Permission.Type
@@ -78,7 +78,7 @@ func TestBuildKeyboardPushList(t *testing.T) {
 		}
 	}
 
-	kb := h.buildKeyboard(ctx, group, "/push", []string{"list"})
+	kb := h.buildKeyboard(ctx, group, "/msg", []string{"list"})
 	if kb == nil {
 		t.Fatal("push 键盘不应为空")
 	}
@@ -86,7 +86,7 @@ func TestBuildKeyboardPushList(t *testing.T) {
 	var detail int
 	for _, row := range kb.Content.Rows {
 		for _, b := range row.Buttons {
-			if b.Action.Data == "/push show aaaa1111" {
+			if b.Action.Data == "/msg show aaaa1111" {
 				detail++
 			}
 		}
@@ -104,7 +104,7 @@ func TestBuildKeyboardDetail(t *testing.T) {
 	ctx := context.Background()
 
 	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
-	kb := h.buildKeyboard(ctx, group, "/push", []string{"show", "abcd1234"})
+	kb := h.buildKeyboard(ctx, group, "/msg", []string{"show", "abcd1234"})
 	if kb == nil {
 		t.Fatal("详情页键盘不应为空")
 	}
@@ -112,10 +112,10 @@ func TestBuildKeyboardDetail(t *testing.T) {
 	var hasRefresh, hasBack bool
 	for _, row := range kb.Content.Rows {
 		for _, b := range row.Buttons {
-			if b.Action.Data == "/push show abcd1234" {
+			if b.Action.Data == "/msg show abcd1234" {
 				hasRefresh = true
 			}
-			if b.Action.Data == "/push list" {
+			if b.Action.Data == "/msg list" {
 				hasBack = true
 			}
 		}
@@ -138,7 +138,7 @@ func TestBuildKeyboardListUnbind(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kb := h.buildKeyboard(ctx, group, "/list", nil)
+	kb := h.buildKeyboard(ctx, group, "/addr", []string{"list"})
 	if kb == nil {
 		t.Fatal("list 键盘不应为空")
 	}
@@ -146,7 +146,7 @@ func TestBuildKeyboardListUnbind(t *testing.T) {
 	var found bool
 	for _, row := range kb.Content.Rows {
 		for _, b := range row.Buttons {
-			if b.Action.Data == "/unbind alert" {
+			if b.Action.Data == "/addr revoke alert" {
 				found = true
 				if len([]rune(b.RenderData.Label)) > 10 {
 					t.Fatalf("撤销按钮文案超长: %s", b.RenderData.Label)
@@ -155,7 +155,7 @@ func TestBuildKeyboardListUnbind(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("应生成 /unbind alert 按钮")
+		t.Fatal("应生成 /addr revoke alert 按钮")
 	}
 }
 
@@ -172,6 +172,37 @@ func TestStatusMark(t *testing.T) {
 	}
 }
 
+func TestBuildKeyboardDoctor(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+	kb := h.buildKeyboard(ctx, group, "/doctor", nil)
+	if kb == nil {
+		t.Fatal("doctor 键盘不应为空")
+	}
+
+	var testPerm int
+	var hasTest bool
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if b.Action.Data == "/test" {
+				hasTest = true
+				testPerm = b.Action.Permission.Type
+			}
+		}
+	}
+	if !hasTest {
+		t.Fatal("doctor 键盘应包含 /test 按钮")
+	}
+	if testPerm != 2 {
+		t.Fatalf("测试推送按钮应对所有人开放, 得到 %d", testPerm)
+	}
+	if len(kb.Content.Rows) > 3 {
+		t.Fatalf("键盘行数过多: %d", len(kb.Content.Rows))
+	}
+}
+
 func TestBindConfirmFlow(t *testing.T) {
 	h, st := newTestHandler(t)
 	ctx := context.Background()
@@ -179,11 +210,11 @@ func TestBindConfirmFlow(t *testing.T) {
 	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
 
 	// 未确认：只给「确认创建 / 取消」
-	kb := h.buildKeyboard(ctx, group, "/bind", nil)
+	kb := h.buildKeyboard(ctx, group, "/addr", []string{"create"})
 	var confirmData string
 	for _, row := range kb.Content.Rows {
 		for _, b := range row.Buttons {
-			if b.Action.Data == "/bind --yes" {
+			if b.Action.Data == "/addr create --yes" {
 				confirmData = b.Action.Data
 				if b.Action.Permission.Type != 1 {
 					t.Fatal("确认按钮应仅管理员可点")
@@ -192,14 +223,14 @@ func TestBindConfirmFlow(t *testing.T) {
 		}
 	}
 	if confirmData == "" {
-		t.Fatal("未确认时缺少 /bind --yes 按钮")
+		t.Fatal("未确认时缺少 /addr create --yes 按钮")
 	}
 
 	// 已确认：不再出现确认按钮
-	kb = h.buildKeyboard(ctx, group, "/bind", []string{"--yes"})
+	kb = h.buildKeyboard(ctx, group, "/addr", []string{"create", "--yes"})
 	for _, row := range kb.Content.Rows {
 		for _, b := range row.Buttons {
-			if b.Action.Data == "/bind --yes" {
+			if b.Action.Data == "/addr create --yes" {
 				t.Fatal("已确认后不应再出现确认按钮")
 			}
 		}
@@ -216,11 +247,11 @@ func TestUnbindConfirmFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kb := h.buildKeyboard(ctx, group, "/unbind", []string{"alert"})
+	kb := h.buildKeyboard(ctx, group, "/addr", []string{"revoke", "alert"})
 	var found bool
 	for _, row := range kb.Content.Rows {
 		for _, b := range row.Buttons {
-			if b.Action.Data == "/unbind alert --yes" {
+			if b.Action.Data == "/addr revoke alert --yes" {
 				found = true
 			}
 		}
@@ -231,14 +262,26 @@ func TestUnbindConfirmFlow(t *testing.T) {
 }
 
 func TestNeedsAdmin(t *testing.T) {
-	for _, cmd := range []string{"/bind", "/unbind"} {
-		if !needsAdmin(cmd) {
-			t.Errorf("%s 应需要管理员权限", cmd)
+	for _, args := range [][]string{{"create"}, {"create", "--yes"}, {"revoke", "alert"}, {"revoke", "alert", "--yes"}} {
+		if !needsAdmin("/addr", args) {
+			t.Errorf("/addr %v 应需要管理员权限", args)
 		}
 	}
-	for _, cmd := range []string{"/help", "/doctor", "/stats", "/list", "/push", "/test"} {
-		if needsAdmin(cmd) {
-			t.Errorf("%s 不应需要管理员权限", cmd)
+	for _, c := range []struct {
+		cmd  string
+		args []string
+	}{
+		{"/addr", nil},
+		{"/addr", []string{"list"}},
+		{"/help", nil},
+		{"/doctor", nil},
+		{"/stats", nil},
+		{"/msg", []string{"list"}},
+		{"/msg", []string{"show", "abcd"}},
+		{"/test", nil},
+	} {
+		if needsAdmin(c.cmd, c.args) {
+			t.Errorf("%s %v 不应需要管理员权限", c.cmd, c.args)
 		}
 	}
 }

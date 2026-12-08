@@ -27,7 +27,7 @@ func RegisterWelcome(r *event.Router, h *CommandHandler, log *slog.Logger) {
 		text := "👋 **欢迎使用 QPush**\n\n" +
 			"- 点下方按钮即可使用，无需输入命令\n" +
 			"- 也可以直接发送 `/help`\n" +
-			"- 外部推送需要先发送 `/bind <别名>` 获取地址"
+			"- 外部推送需要先发送 `/addr create <别名>` 获取推送地址"
 		h.replyEvent(ctx, target, text, ev.ID, h.buildKeyboard(ctx, target, "/help", nil))
 		log.Info("已向新好友发送欢迎菜单")
 	})
@@ -46,7 +46,7 @@ func RegisterWelcome(r *event.Router, h *CommandHandler, log *slog.Logger) {
 		}
 		text := "👋 **QPush 已加入本群**\n\n" +
 			"- 点下方按钮即可使用，无需输入命令\n" +
-			"- 群主/管理员可发送 `/bind <别名>` 获取推送地址\n" +
+			"- 群主/管理员可发送 `/addr create <别名>` 获取推送地址\n" +
 			"- 外部推送需要群内开启「机器人主动在群聊内发言」"
 		h.replyEvent(ctx, target, text, ev.ID, h.buildKeyboard(ctx, target, "/help", nil))
 		log.Info("已向新群发送欢迎菜单")

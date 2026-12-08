@@ -19,8 +19,8 @@ func defaultMenuItems() []qq.MenuItem {
 		{Name: "帮助", Type: "send_message", SendMessage: "/help"},
 		{Name: "通道自检", Type: "send_message", SendMessage: "/doctor"},
 		{Name: "今日统计", Type: "send_message", SendMessage: "/stats"},
-		{Name: "最近投递", Type: "send_message", SendMessage: "/push list"},
-		{Name: "令牌列表", Type: "send_message", SendMessage: "/list"},
+		{Name: "最近投递", Type: "send_message", SendMessage: "/msg list"},
+		{Name: "推送地址", Type: "send_message", SendMessage: "/addr list"},
 	}
 }
 
@@ -31,8 +31,8 @@ func defaultPanelItems() []qq.PanelItem {
 		{Name: "/help", Desc: "按钮式命令菜单", Type: "command"},
 		{Name: "/doctor", Desc: "检查推送权限与接收模式", Type: "command"},
 		{Name: "/stats", Desc: "今日投递统计", Type: "command"},
-		{Name: "/push list", Desc: "查看最近投递记录", Type: "command"},
-		{Name: "/list", Desc: "查看当前通道令牌", Type: "command"},
+		{Name: "/msg list", Desc: "查看最近投递记录", Type: "command"},
+		{Name: "/addr list", Desc: "查看当前推送地址", Type: "command"},
 	}
 }
 

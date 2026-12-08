@@ -1,10 +1,14 @@
 package handler
 
-import "testing"
+import (
+	"testing"
+
+	"qpush/internal/qq"
+)
 
 func TestCleanContent(t *testing.T) {
 	tests := map[string]string{
-		"<@7808576A0C6049B07726A84AA17B1315> /bind alert": "/bind alert",
+		"<@7808576A0C6049B07726A84AA17B1315> /addr create alert": "/addr create alert",
 		"  /help  ": "/help",
 		"普通聊天":      "普通聊天",
 		"<@all> hi": "hi",
@@ -34,13 +38,13 @@ func TestAtMe(t *testing.T) {
 }
 
 func TestSplitCommand(t *testing.T) {
-	cmd, args := splitCommand("/BIND alert")
-	if cmd != "/bind" || len(args) != 1 || args[0] != "alert" {
+	cmd, args := splitCommand("/ADDR create alert")
+	if cmd != "/addr" || len(args) != 2 || args[0] != "create" || args[1] != "alert" {
 		t.Fatalf("got cmd=%q args=%v", cmd, args)
 	}
 
-	cmd, _ = splitCommand("/bind@云笺 alert")
-	if cmd != "/bind" {
+	cmd, _ = splitCommand("/addr@云笺 alert")
+	if cmd != "/addr" {
 		t.Fatalf("应剥离 @机器人 后缀，got %q", cmd)
 	}
 
@@ -92,14 +96,14 @@ func TestWithMention(t *testing.T) {
 }
 
 func TestClickCommand(t *testing.T) {
-	group := clickCommand("/push show abcd1234", "abcd1234", true)
-	wantGroup := `<qqbot-cmd-input text="/push show abcd1234" show="abcd1234" />`
+	group := clickCommand("/msg show abcd1234", "abcd1234", true)
+	wantGroup := `<qqbot-cmd-input text="/msg show abcd1234" show="abcd1234" />`
 	if group != wantGroup {
 		t.Fatalf("群聊标签不符:\n got %s\nwant %s", group, wantGroup)
 	}
 
-	user := clickCommand("/push show abcd1234", "abcd1234", false)
-	wantUser := `<qqbot-cmd-enter text="/push show abcd1234" />`
+	user := clickCommand("/msg show abcd1234", "abcd1234", false)
+	wantUser := `<qqbot-cmd-enter text="/msg show abcd1234" />`
 	if user != wantUser {
 		t.Fatalf("私聊标签不符:\n got %s\nwant %s", user, wantUser)
 	}
@@ -114,6 +118,39 @@ func TestIsHex(t *testing.T) {
 	for _, s := range []string{"", "ABCD", "xyz1", "12 34"} {
 		if isHex(s) {
 			t.Errorf("isHex(%q) 应为 false", s)
+		}
+	}
+}
+
+func TestTestCard(t *testing.T) {
+	me := &qq.BotInfo{
+		Username: "云笺",
+		Avatar:   "http://example.com/avatar.png",
+		ShareURL: "https://example.com/share",
+	}
+	card, ok := testCard(me)
+	if !ok {
+		t.Fatal("头像与分享地址齐全时应生成卡片")
+	}
+	if card.PicURL != "https://example.com/avatar.png" {
+		t.Fatalf("头像应升级为 https: %s", card.PicURL)
+	}
+	if card.URL != me.ShareURL {
+		t.Fatalf("卡片分享链接不符: %s", card.URL)
+	}
+	if len([]rune(card.Title)) > 50 || len([]rune(card.Description)) > 200 {
+		t.Fatal("卡片文案超出平台限制")
+	}
+
+	for _, bad := range []*qq.BotInfo{
+		nil,
+		{Avatar: "https://example.com/avatar.png"},
+		{ShareURL: "https://example.com/share"},
+		{Avatar: "ftp://example.com/avatar.png", ShareURL: "https://example.com/share"},
+		{Avatar: "https://example.com/avatar.png", ShareURL: "http://example.com/share"},
+	} {
+		if _, ok := testCard(bad); ok {
+			t.Fatalf("链接缺失或非 https 时不应生成卡片: %+v", bad)
 		}
 	}
 }

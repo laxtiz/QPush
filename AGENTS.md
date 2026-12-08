@@ -52,8 +52,8 @@ mise run build                                                        # → bin/
 
 ## 代码约定
 
-- **敏感操作二次确认**：`/bind`、`/unbind` 首调用只返回确认页，内部用 `--yes` 标记才执行。
-- 权限只覆盖 `/bind`、`/unbind`（群内需 owner/admin）；其余命令对所有人开放。按钮权限**按按钮**设置：敏感按钮 `permission.type=1`，查询类 `2`。
+- **敏感操作二次确认**：`/addr create`、`/addr revoke` 首调用只返回确认页，内部用 `--yes` 标记才执行。
+- 权限只覆盖 `/addr create`、`/addr revoke`（群内需 owner/admin）；其余命令对所有人开放。按钮权限**按按钮**设置：敏感按钮 `permission.type=1`，查询类 `2`。
 - 所有出站消息走 `push.Sender.Send`（命令回复与外部推送共用），降级链与熔断只在这一处实现。
 - 日志安全：`Identify`/`Resume` 载荷含 `access_token`，**禁止记录载荷内容**（只记 op 和长度）。`config.Redacted()` 输出脱敏密钥。
 - `data/` 含 SQLite 与未脱敏原始事件（openid、昵称、`auth_token`），**已 gitignore，不要提交或粘贴**。
