@@ -199,6 +199,7 @@
 | 91 | 图文卡片 `msg_type=8` 发送 | 官方 `tuwen` 卡片 | **发送成功**：`status=ok`、`fallback=false`、`attempts=1`、耗时 2065ms（QQ 需下载图片） | ✅ |
 | 92 | 卡片发送失败自动降级 | — | 图片地址无效 → QQ 返回 **`40034141`**（文档未收录）→ 铺平为纯文本重发成功：`fallback=true`、`attempts=2` | ✅ 降级链有效 |
 | 93 | 卡片字段本地校验 | title 1–50、desc 1–200、url/pic_url 必须 https ≤1024 | 单元测试覆盖空标题/空描述/http 链接等非法输入 | ✅ |
+| 94 | 消息撤回（单聊 / 群聊） | `DELETE /v2/users/{openid}/messages/{message_id}`、`DELETE /v2/groups/{openid}/messages/{message_id}`；发送超过 2 分钟不可撤回 | 私聊与群聊均实测成功：发送响应返回消息 ID，1 分钟后自动撤回，客户端显示「云笺撤回了一条消息」 | ✅ 含 token 的消息 1 分钟后撤回；任务落库，重启后可在时限内补撤 |
 | 86 | Webhook 投递互动事件 | — | 05:21 连续 3 条 `INTERACTION_CREATE`（/help、/bind、/bind 确认）全部经 webhook 到达并处理成功 | ✅ 互动事件也走 webhook |
 | 87 | 端到端延迟（平台回调 → 处理完成） | — | 三条互动分别约 510ms / 229ms / 353ms | ✅ 含调用 QQ 发消息接口的耗时 |
 | 83 | WS 与 Webhook 并存 | — | **已测**：两者可同时存在，但事件只经 webhook 投递，未出现双推 | ✅ 无重复 |

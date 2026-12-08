@@ -19,6 +19,7 @@ type Result struct {
 	Fallback  bool
 	Attempts  int
 	Delivered bool
+	MessageID string // 平台返回的消息 ID，可用于撤回
 }
 
 // Request 是一次发送请求。Passive 为 nil 表示主动消息。
@@ -78,7 +79,7 @@ func (s *Sender) Send(ctx context.Context, req Request) Result {
 	msg := req.Message
 
 	res.Attempts = 1
-	if _, err := s.sendOnce(ctx, req.Target, msg, req.Passive); err != nil {
+	if sent, err := s.sendOnce(ctx, req.Target, msg, req.Passive); err != nil {
 		// 目标关闭主动推送：不降级、不发错误报告
 		if active && qq.ErrorCode(err) == "40034105" {
 			res.Status = store.StatusFailed
@@ -94,10 +95,11 @@ func (s *Sender) Send(ctx context.Context, req Request) Result {
 		if msg.Kind != KindText {
 			flat := Flatten(msg)
 			res.Attempts++
-			if _, err2 := s.sendOnce(ctx, req.Target, flat, req.Passive); err2 == nil {
+			if sent, err2 := s.sendOnce(ctx, req.Target, flat, req.Passive); err2 == nil {
 				res.Status = store.StatusOK
 				res.Fallback = true
 				res.Delivered = true
+				res.MessageID = sent.ID
 				s.markAllowOn(ctx, req.Target)
 				s.log.Info("降级为纯文本后发送成功",
 					"req_id", req.ReqID, "from", msg.Kind.String(), "qq_code", qq.ErrorCode(err))
@@ -119,6 +121,8 @@ func (s *Sender) Send(ctx context.Context, req Request) Result {
 			s.sendErrorReport(ctx, req.Target, req.ReqID)
 		}
 		return res
+	} else {
+		res.MessageID = sent.ID
 	}
 
 	// 成功

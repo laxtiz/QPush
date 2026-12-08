@@ -1,6 +1,12 @@
 package qq
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
 
 func TestBuildRequestBodyCard(t *testing.T) {
 	m := OutgoingMessage{
@@ -42,5 +48,55 @@ func TestBuildRequestBodyPassiveEventID(t *testing.T) {
 	}
 	if body.EventID != "INTERACTION_CREATE:abc" || body.MsgID != "" {
 		t.Fatalf("event_id 处理不正确: %+v", body)
+	}
+}
+
+func TestDeleteMessage(t *testing.T) {
+	var gotMethod, gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	tm := &TokenManager{token: "test-token", expiresAt: time.Now().Add(time.Hour)}
+	c := NewClient(tm, nil, WithBaseURL(srv.URL))
+
+	if err := c.DeleteUserMessage(context.Background(), "U1", "M1"); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/v2/users/U1/messages/M1" || gotAuth != "QQBot test-token" {
+		t.Fatalf("请求不符: method=%s path=%s auth=%s", gotMethod, gotPath, gotAuth)
+	}
+
+	if err := c.DeleteGroupMessage(context.Background(), "G1", "M2"); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v2/groups/G1/messages/M2" {
+		t.Fatalf("群聊撤回路径不符: %s", gotPath)
+	}
+
+	if err := c.DeleteUserMessage(context.Background(), "", "M1"); err == nil {
+		t.Fatal("openid 为空时应报错")
+	}
+	if err := c.DeleteUserMessage(context.Background(), "U1", ""); err == nil {
+		t.Fatal("message_id 为空时应报错")
+	}
+}
+
+func TestDeleteMessageError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"code":40064004,"message":"已超出消息撤回时限"}`))
+	}))
+	defer srv.Close()
+
+	tm := &TokenManager{token: "t", expiresAt: time.Now().Add(time.Hour)}
+	c := NewClient(tm, nil, WithBaseURL(srv.URL))
+
+	err := c.DeleteGroupMessage(context.Background(), "G1", "M1")
+	if code := ErrorCode(err); code != "40064004" {
+		t.Fatalf("期望错误码 40064004, 得到 %q (%v)", code, err)
 	}
 }

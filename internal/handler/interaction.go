@@ -78,13 +78,16 @@ func RegisterInteractions(r *event.Router, h *CommandHandler, log *slog.Logger) 
 		if parsedCmd == "" {
 			return
 		}
-		text := h.exec(ctx, target, parsedCmd, args)
-		if text == "" {
+		res := h.exec(ctx, target, parsedCmd, args)
+		if res.text == "" {
 			return
 		}
 
 		// 注意：PUT 用 d.ID（不带前缀），发消息的 event_id 用最外层事件 id
-		h.replyEvent(ctx, target, text, ev.ID, h.buildKeyboard(ctx, target, parsedCmd, args))
+		msgID := h.replyEvent(ctx, target, res.text, ev.ID, h.buildKeyboard(ctx, target, parsedCmd, args))
+		if res.recallAfter > 0 {
+			h.scheduleRecall(ctx, target, msgID, res.recallAfter)
+		}
 		log.Info("互动已处理", "scene", d.Scene, "command", parsedCmd, "interaction_id", d.ID)
 	})
 }

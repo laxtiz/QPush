@@ -517,6 +517,10 @@ func runServe() error {
 	worker := mq.New(st, sender, log, 256)
 	go worker.Run(ctx)
 
+	// 待撤回消息（含 token 的推送地址消息），落库后由 worker 在到期时撤回
+	recallWorker := mq.NewRecallWorker(st, client, log)
+	go recallWorker.Run(ctx)
+
 	// 投递记录定期清理
 	go func() {
 		ticker := time.NewTicker(24 * time.Hour)

@@ -160,6 +160,71 @@ func (c *Client) SendGroup(ctx context.Context, groupOpenID string, m OutgoingMe
 	return c.send(ctx, "/v2/groups/"+groupOpenID+"/messages", ChannelGroup, m, p)
 }
 
+// DeleteUserMessage 撤回机器人发给该用户的消息。
+// 平台限制：消息发送超过 2 分钟后不可撤回。
+func (c *Client) DeleteUserMessage(ctx context.Context, userOpenID, messageID string) error {
+	if userOpenID == "" {
+		return fmt.Errorf("user_openid 为空")
+	}
+	if messageID == "" {
+		return fmt.Errorf("message_id 为空")
+	}
+	return c.deleteMessage(ctx, "/v2/users/"+userOpenID+"/messages/"+messageID)
+}
+
+// DeleteGroupMessage 撤回机器人在群内发送的消息。
+// 平台限制：消息发送超过 2 分钟后不可撤回。
+func (c *Client) DeleteGroupMessage(ctx context.Context, groupOpenID, messageID string) error {
+	if groupOpenID == "" {
+		return fmt.Errorf("group_openid 为空")
+	}
+	if messageID == "" {
+		return fmt.Errorf("message_id 为空")
+	}
+	return c.deleteMessage(ctx, "/v2/groups/"+groupOpenID+"/messages/"+messageID)
+}
+
+// deleteMessage 执行一次带鉴权的 DELETE；鉴权失败时刷新凭证并重试一次。
+func (c *Client) deleteMessage(ctx context.Context, path string) error {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		token, err := c.tokens.Token(ctx)
+		if err != nil {
+			return err
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+path, nil)
+		if err != nil {
+			return fmt.Errorf("构造请求失败: %w", err)
+		}
+		req.Header.Set("Authorization", "QQBot "+token)
+
+		resp, err := c.httpc.Do(req)
+		if err != nil {
+			return fmt.Errorf("请求 QQ 接口失败: %w", err)
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return fmt.Errorf("读取 QQ 响应失败: %w", readErr)
+		}
+
+		if apiErr := parseAPIError(resp.StatusCode, raw); apiErr != nil {
+			if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && attempt == 0 {
+				lastErr = apiErr
+				c.tokens.Invalidate()
+				if c.log != nil {
+					c.log.Warn("qq 鉴权失败，刷新凭证后重试", "path", path, "code", apiErr.Code, "http", apiErr.HTTP)
+				}
+				continue
+			}
+			return apiErr
+		}
+		return nil
+	}
+	return lastErr
+}
+
 // BotInfo 是 GET /users/@me 的响应。
 // Bot 用指针接收，便于区分「字段缺失」与「明确为 false」。
 type BotInfo struct {

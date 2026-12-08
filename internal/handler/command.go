@@ -119,53 +119,68 @@ func (h *CommandHandler) handle(ctx context.Context, ev event.Event) {
 		return
 	}
 
-	reply := h.exec(ctx, target, cmd, args)
-	if reply != "" {
-		h.reply(ctx, ev.T, d, reply, h.buildKeyboard(ctx, target, cmd, args))
+	res := h.exec(ctx, target, cmd, args)
+	if res.text != "" {
+		msgID := h.reply(ctx, ev.T, d, res.text, h.buildKeyboard(ctx, target, cmd, args))
+		if res.recallAfter > 0 {
+			h.scheduleRecall(ctx, target, msgID, res.recallAfter)
+		}
 	}
 	h.log.Info("命令已处理", "cmd", cmd, "event", ev.T, "source", ev.Source)
 }
 
-func (h *CommandHandler) exec(ctx context.Context, t *store.Target, cmd string, args []string) string {
+// commandReply 是命令执行结果；recallAfter > 0 表示消息发送成功后应安排撤回。
+type commandReply struct {
+	text        string
+	recallAfter time.Duration
+}
+
+// addrRecallAfter 是含完整推送地址的消息在被撤回前的保留时长。
+// 平台硬上限为 2 分钟，留 1 分钟重试余量。
+const addrRecallAfter = time.Minute
+
+func textReply(s string) commandReply { return commandReply{text: s} }
+
+func (h *CommandHandler) exec(ctx context.Context, t *store.Target, cmd string, args []string) commandReply {
 	switch cmd {
 	case "/help":
-		return helpText
+		return textReply(helpText)
 
 	case "/addr":
 		return h.execAddr(ctx, t, args)
 
 	case "/msg":
-		return h.execMsg(ctx, t, args)
+		return textReply(h.execMsg(ctx, t, args))
 
 	case "/test":
-		return h.cmdTest(ctx, t)
+		return textReply(h.cmdTest(ctx, t))
 
 	case "/doctor":
-		return h.cmdDoctor(ctx, t)
+		return textReply(h.cmdDoctor(ctx, t))
 
 	case "/stats":
-		return h.cmdStats(ctx, t)
+		return textReply(h.cmdStats(ctx, t))
 
 	default:
-		return "未知命令，发送 /help 查看可用命令"
+		return textReply("未知命令，发送 /help 查看可用命令")
 	}
 }
 
 // execAddr 分发地址管理子命令：/addr [list] | /addr create [别名] | /addr revoke <别名>
-func (h *CommandHandler) execAddr(ctx context.Context, t *store.Target, args []string) string {
+func (h *CommandHandler) execAddr(ctx context.Context, t *store.Target, args []string) commandReply {
 	sub := "list"
 	if len(args) > 0 {
 		sub, args = args[0], args[1:]
 	}
 	switch sub {
 	case "list":
-		return h.cmdAddrList(ctx, t)
+		return textReply(h.cmdAddrList(ctx, t))
 	case "create":
 		return h.cmdAddrCreate(ctx, t, args)
 	case "revoke":
-		return h.cmdAddrRevoke(ctx, t, args)
+		return textReply(h.cmdAddrRevoke(ctx, t, args))
 	default:
-		return "用法：/addr [list] | /addr create [别名] | /addr revoke <别名>"
+		return textReply("用法：/addr [list] | /addr create [别名] | /addr revoke <别名>")
 	}
 }
 
@@ -185,7 +200,7 @@ func (h *CommandHandler) execMsg(ctx context.Context, t *store.Target, args []st
 	}
 }
 
-func (h *CommandHandler) cmdAddrCreate(ctx context.Context, t *store.Target, args []string) string {
+func (h *CommandHandler) cmdAddrCreate(ctx context.Context, t *store.Target, args []string) commandReply {
 	rest, confirmed := splitYes(args)
 
 	name := ""
@@ -196,24 +211,24 @@ func (h *CommandHandler) cmdAddrCreate(ctx context.Context, t *store.Target, arg
 		name = sanitizeName(rest[0])
 	}
 	if name == "" {
-		return "别名只能包含字母、数字、下划线或短横线，长度 1-16"
+		return textReply("别名只能包含字母、数字、下划线或短横线，长度 1-16")
 	}
 
 	if !confirmed {
-		return fmt.Sprintf("⚠️ **确认创建推送地址？**\n\n- 别名：%s\n- 创建后可随时在「推送地址列表」中撤销\n\n点下方按钮确认。", name)
+		return textReply(fmt.Sprintf("⚠️ **确认创建推送地址？**\n\n- 别名：%s\n- 创建后可随时在「推送地址列表」中撤销\n\n点下方按钮确认。", name))
 	}
 
 	if _, err := h.store.FindTokenByName(ctx, t.ID, name); err == nil {
-		return fmt.Sprintf("⚠️ 已存在名为 %s 的推送地址，如需重建请先 /addr revoke %s", name, name)
+		return textReply(fmt.Sprintf("⚠️ 已存在名为 %s 的推送地址，如需重建请先 /addr revoke %s", name, name))
 	}
 
 	raw, err := store.NewRawToken()
 	if err != nil {
-		return "生成推送地址失败，请稍后再试"
+		return textReply("生成推送地址失败，请稍后再试")
 	}
 	if _, err := h.store.CreateToken(ctx, t.ID, name, raw); err != nil {
 		h.log.Error("创建推送地址失败", "err", err)
-		return "创建推送地址失败，请稍后再试"
+		return textReply("创建推送地址失败，请稍后再试")
 	}
 
 	base := h.baseURL
@@ -225,12 +240,24 @@ func (h *CommandHandler) cmdAddrCreate(ctx context.Context, t *store.Target, arg
 	fmt.Fprintf(&b, "✅ **已创建推送地址**\n\n")
 	fmt.Fprintf(&b, "别名：%s\n\n", name)
 	fmt.Fprintf(&b, "```\n%s/h/%s\n```\n\n", base, raw)
+	b.WriteString("⏳ 该消息将在 1 分钟后撤回，请及时复制\n\n")
 	if warn := h.permissionWarning(ctx, t); warn != "" {
 		b.WriteString(warn)
 	} else {
 		b.WriteString("推送通道正常")
 	}
-	return b.String()
+	return commandReply{text: b.String(), recallAfter: addrRecallAfter}
+}
+
+// scheduleRecall 在消息发送成功后登记撤回任务。
+func (h *CommandHandler) scheduleRecall(ctx context.Context, t *store.Target, messageID string, after time.Duration) {
+	if messageID == "" {
+		h.log.Warn("撤回任务未登记：消息 ID 为空", "target_type", t.Type)
+		return
+	}
+	if err := h.store.AddPendingRecall(ctx, t.Type, t.OpenID, messageID, time.Now().Add(after)); err != nil {
+		h.log.Error("撤回任务登记失败", "message_id", messageID, "err", err)
+	}
 }
 
 func (h *CommandHandler) cmdAddrList(ctx context.Context, t *store.Target) string {
@@ -486,6 +513,9 @@ func (h *CommandHandler) cmdMsgShow(ctx context.Context, t *store.Target, args [
 
 // permissionWarning 返回权限提醒；通道正常时返回空串。
 func (h *CommandHandler) permissionWarning(ctx context.Context, t *store.Target) string {
+	if h.client == nil {
+		return ""
+	}
 	allow := t.AllowProactive
 	switch t.Type {
 	case store.TypeUser:
@@ -521,7 +551,7 @@ func (h *CommandHandler) permissionWarning(ctx context.Context, t *store.Target)
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (h *CommandHandler) reply(ctx context.Context, eventType string, d messageEvent, text string, kb *qq.Keyboard) {
+func (h *CommandHandler) reply(ctx context.Context, eventType string, d messageEvent, text string, kb *qq.Keyboard) string {
 	targetType, openid := store.TypeUser, d.Author.UserOpenID
 	if eventType == "GROUP_AT_MESSAGE_CREATE" || eventType == "GROUP_MESSAGE_CREATE" {
 		targetType, openid = store.TypeGroup, d.GroupOpenID
@@ -529,7 +559,7 @@ func (h *CommandHandler) reply(ctx context.Context, eventType string, d messageE
 	target, err := h.store.EnsureTarget(ctx, targetType, openid, "")
 	if err != nil {
 		h.log.Error("回复：写入目标失败", "err", err)
-		return
+		return ""
 	}
 
 	// 群聊可选 @ 发送者：仅 Markdown 支持 <qqbot-at-user id="member_openid" />
@@ -547,7 +577,9 @@ func (h *CommandHandler) reply(ctx context.Context, eventType string, d messageE
 	})
 	if res.Status != store.StatusOK {
 		h.log.Warn("命令回复失败", "status", res.Status, "qq_code", res.QQCode)
+		return ""
 	}
+	return res.MessageID
 }
 
 // resolveDelivery 先按完整 req_id 精确匹配，再按前缀查找。
@@ -645,8 +677,8 @@ func isHex(s string) bool {
 	return s != ""
 }
 
-// replyEvent 以互动事件作为被动回复窗口发送消息。
-func (h *CommandHandler) replyEvent(ctx context.Context, t *store.Target, text, interactionID string, kb *qq.Keyboard) {
+// replyEvent 以互动事件作为被动回复窗口发送消息，返回消息 ID。
+func (h *CommandHandler) replyEvent(ctx context.Context, t *store.Target, text, interactionID string, kb *qq.Keyboard) string {
 	res := h.sender.Send(ctx, push.Request{
 		ReqID:   "cmd-interaction",
 		Target:  t,
@@ -655,7 +687,9 @@ func (h *CommandHandler) replyEvent(ctx context.Context, t *store.Target, text, 
 	})
 	if res.Status != store.StatusOK {
 		h.log.Warn("互动回复失败", "status", res.Status, "qq_code", res.QQCode)
+		return ""
 	}
+	return res.MessageID
 }
 
 // buildKeyboard 为命令生成内联按钮。

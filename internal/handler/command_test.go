@@ -1,9 +1,13 @@
 package handler
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"qpush/internal/qq"
+	"qpush/internal/store"
 )
 
 func TestCleanContent(t *testing.T) {
@@ -119,6 +123,43 @@ func TestIsHex(t *testing.T) {
 		if isHex(s) {
 			t.Errorf("isHex(%q) 应为 false", s)
 		}
+	}
+}
+
+func TestAddrCreateRecallIntent(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+
+	// 确认页不含地址，也不安排撤回
+	res := h.exec(ctx, group, "/addr", []string{"create"})
+	if res.recallAfter != 0 {
+		t.Fatalf("确认页不应撤回, 得到 %v", res.recallAfter)
+	}
+	if strings.Contains(res.text, "```") {
+		t.Fatal("确认页不应包含推送地址")
+	}
+
+	// 确认后创建成功：含完整地址，1 分钟后撤回
+	res = h.exec(ctx, group, "/addr", []string{"create", "--yes"})
+	if res.recallAfter != time.Minute {
+		t.Fatalf("创建成功应安排 1 分钟后撤回, 得到 %v", res.recallAfter)
+	}
+	if !strings.Contains(res.text, "```") || !strings.Contains(res.text, "/h/") {
+		t.Fatalf("响应应包含代码块包裹的推送地址: %q", res.text)
+	}
+	if !strings.Contains(res.text, "1 分钟后撤回") {
+		t.Fatal("响应应提示撤回时间")
+	}
+
+	// 登记撤回任务
+	h.scheduleRecall(ctx, group, "MSG1", res.recallAfter)
+	r, err := st.GetRecallByMessageID(ctx, "MSG1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.TargetType != store.TypeGroup || r.OpenID != "G1" {
+		t.Fatalf("撤回任务目标不符: %+v", r)
 	}
 }
 
