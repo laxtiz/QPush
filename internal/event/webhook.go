@@ -17,7 +17,7 @@ import (
 // WebhookHandler 处理 QQ 平台的事件回调（HTTP 模式）。
 //
 // 两件事必须做对：
-//  1. op=13 回调地址验证：用 Bot Secret 派生 Ed25519 私钥，对 event_ts+plain_token 签名；
+//  1. op=13 回调地址验证：用 App Secret 派生 Ed25519 私钥，对 event_ts+plain_token 签名；
 //  2. op=0 事件推送：校验 X-Signature-Ed25519（timestamp+rawBody），回 op=12 ACK，再异步分发。
 type WebhookHandler struct {
 	router *Router
@@ -34,16 +34,16 @@ type webhookPayload struct {
 	D  json.RawMessage `json:"d"`
 }
 
-// NewWebhookHandler 创建回调处理器；botSecret 为空时返回错误。
-func NewWebhookHandler(router *Router, botSecret string, log *slog.Logger) (*WebhookHandler, error) {
-	if strings.TrimSpace(botSecret) == "" {
-		return nil, errors.New("BOT_SECRET 为空，无法进行 Ed25519 验签")
+// NewWebhookHandler 创建回调处理器；secret 为空时返回错误。
+func NewWebhookHandler(router *Router, secret string, log *slog.Logger) (*WebhookHandler, error) {
+	if strings.TrimSpace(secret) == "" {
+		return nil, errors.New("APP_SECRET 为空，无法进行 Ed25519 验签")
 	}
-	pub, priv := deriveKey(botSecret)
+	pub, priv := deriveKey(secret)
 	return &WebhookHandler{router: router, log: log, pub: pub, priv: priv}, nil
 }
 
-// deriveKey 按官方算法由 Bot Secret 派生密钥：
+// deriveKey 按官方算法由 App Secret 派生密钥：
 // 把 secret 反复 repeat 到 >= 32 字节，取前 32 字节作为 ed25519 seed。
 func deriveKey(secret string) (ed25519.PublicKey, ed25519.PrivateKey) {
 	seed := secret

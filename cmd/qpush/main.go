@@ -588,20 +588,12 @@ func runServe() error {
 	log.Info("单地址 MCP 已启用", "path", "/h/{token}/mcp")
 
 	// Webhook 事件源常驻（与 EVENT_MODE 无关）。
-	// 官方 SDK 用 AppSecret 做 Ed25519 验签；BOT_SECRET 仅作为显式覆盖。
-	webhookSecret := cfg.BotSecret
-	if webhookSecret == "" {
-		webhookSecret = cfg.AppSecret
-	}
-	if webhookSecret != "" {
-		if wh, err := event.NewWebhookHandler(router, webhookSecret, log); err != nil {
-			log.Warn("webhook handler 未启用", "err", err)
-		} else {
-			mux.Handle("/qq/events", wh)
-			log.Info("webhook 事件源已常驻", "path", "/qq/events", "secret_source", secretSource(cfg))
-		}
+	// 官方 SDK 用 AppSecret 做 Ed25519 验签，不再支持独立的 Bot Secret。
+	if wh, err := event.NewWebhookHandler(router, cfg.AppSecret, log); err != nil {
+		log.Warn("webhook handler 未启用", "err", err)
 	} else {
-		log.Warn("缺少密钥，跳过 /qq/events")
+		mux.Handle("/qq/events", wh)
+		log.Info("webhook 事件源已常驻", "path", "/qq/events", "secret_source", "APP_SECRET")
 	}
 
 	srv := &http.Server{
@@ -628,13 +620,6 @@ func runServe() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
-}
-
-func secretSource(cfg *config.Config) string {
-	if cfg.BotSecret != "" {
-		return "BOT_SECRET"
-	}
-	return "APP_SECRET"
 }
 
 func parseTarget(s string) (qq.ChannelType, string, error) {

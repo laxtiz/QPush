@@ -171,8 +171,7 @@ qq → config
 | 变量 | 必填 | 默认 | 说明 |
 |---|---|---|---|
 | `APP_ID` | ✅ | — | QQ 机器人 AppID |
-| `APP_SECRET` | ✅ | — | QQ 机器人 AppSecret |
-| `BOT_SECRET` | | — | Ed25519 验签密钥；**留空时自动使用 `APP_SECRET`**（官方 SDK 即如此） |
+| `APP_SECRET` | ✅ | — | QQ 机器人 AppSecret（同时用于 webhook Ed25519 验签） |
 | `EVENT_MODE` | | `webhook` | `webhook` / `websocket` |
 | `HTTP_ADDR` | | `:8080` | 监听地址 |
 | `DB_PATH` | | `./qpush.db` | SQLite 文件路径 |
@@ -419,12 +418,12 @@ CREATE INDEX IF NOT EXISTS idx_tokens_target  ON push_tokens(target_id);
 1. 读取 raw body（验签必须基于原始字节）
 2. 解析 payload：{"id","op","d","s","t"}
 3. op == 13（回调地址验证）：
-     seed = BOT_SECRET 重复直到 >=32 字节，取前 32 字节
+     seed = APP_SECRET 重复直到 >=32 字节，取前 32 字节
      生成 ed25519 私钥，对 (event_ts + plain_token) 签名
      返回 {"plain_token","signature"}
 4. op == 0（事件推送）：
      验证 X-Signature-Ed25519 = sign(X-Signature-Timestamp + rawBody)
-     密钥来源：BOT_SECRET，留空则用 APP_SECRET（与官方 SDK 一致）
+     密钥来源：APP_SECRET（与官方 SDK 一致）
      立即回 ACK：{"op":12,"d":0}（d=1 表示处理失败，平台会重推）
      异步 router.Handle(t, d)
 5. 其他 op：返回 200，不处理
@@ -1009,7 +1008,7 @@ POST /h/{token}[/format]
 | access_token 刷新 | DEBUG | `expires_in` |
 | WS 断开 / 重连 / 恢复 | WARN / INFO | `code`, `session_id`, `seq` |
 
-**脱敏**：不记录 `APP_SECRET`、`BOT_SECRET`、`access_token`、完整 token；token 只记前 6 位。
+**脱敏**：不记录 `APP_SECRET`、`access_token`、完整 token；token 只记前 6 位。
 
 ---
 
@@ -1017,7 +1016,7 @@ POST /h/{token}[/format]
 
 ### 13.1 前置条件
 
-1. 在 [QQ 开放平台](https://q.qq.com/#/) 注册机器人，获得 `AppID` / `AppSecret` / `Bot Secret`；
+1. 在 [QQ 开放平台](https://q.qq.com/#/) 注册机器人，获得 `AppID` / `AppSecret`；
 2. 机器人加为好友（单聊）或拉入群（群聊）；
 3. webhook 模式需要公网 HTTPS 地址（端口 80/443/8080/8443）。
 

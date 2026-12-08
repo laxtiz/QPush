@@ -190,7 +190,7 @@
 | 79 | 令牌创建/撤销的二次确认 | — | 待实测：点「创建推送地址」应先出确认；点「确认创建」才返回 URL；撤销同理 | ⏳ |
 | 80 | 按钮级的权限区分 | 文档：`permission.type` 0/1/2 | **已确认**：普通群友（用户B）点击 bind/unbind 被拦截，查询类按钮正常可用 | ✅ |
 | 81 | Webhook `op=13` 回调验证签名 | 以 Bot Secret repeat 至 32 字节作 ed25519 seed | **平台真实验证通过**：05:16:23 收到 `op=13`（`CF-Connecting-IP=106.55.200.246`，UA=`QQBot-Callback`），管理台验证成功 | ✅ |
-| 84 | `BOT_SECRET` 与 `APP_SECRET` 的关系 | 文档只写「Bot Secret」 | 官方 SDK 的 webhook 验签与 `op=13` 均使用 `AppSecret`，无独立 BotSecret 字段 | ✅ 代码已改为「BOT_SECRET 留空则用 APP_SECRET」 |
+| 84 | `BOT_SECRET` 与 `APP_SECRET` 的关系 | 文档只写「Bot Secret」 | 官方 SDK 的 webhook 验签与 `op=13` 均使用 `AppSecret`，无独立 BotSecret 字段 | ✅ **已移除 `BOT_SECRET` 配置**，统一使用 `APP_SECRET` |
 | 82 | Webhook `op=0` 的 ACK 格式 | 官方 SDK 返回 `{"op":12,"d":0}` | **平台真实事件已通过**：05:17:22 收到 `C2C_MESSAGE_CREATE`（`source=webhook`），ACK 返回后平台未重推 | ✅ |
 | 85 | 配置 webhook 后 WS 是否仍收事件 | — | WS 持续心跳、**未断线**（中断次数 0），但业务事件（消息、互动）**只从 webhook 到达**，WS 无副本 | ✅ 双通道可并存；投递由 webhook **独占** |
 | 88 | **webhook 不可达时平台是否回退 WS** | — | 关闭 cloudflared 后发送 QQ 消息：webhook 无请求（预期），WS **仍在线但未收到任何事件**，用户侧无回复 | ❌ **不会自动回退**：回调地址配置后，WS 不再是备用投递通道 |

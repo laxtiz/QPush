@@ -18,7 +18,6 @@ const (
 type Config struct {
 	AppID          string
 	AppSecret      string
-	BotSecret      string
 	EventMode      string
 	HTTPAddr       string
 	DBPath         string
@@ -42,7 +41,6 @@ func Load() (*Config, error) {
 	c := &Config{
 		AppID:          strings.TrimSpace(os.Getenv("APP_ID")),
 		AppSecret:      strings.TrimSpace(os.Getenv("APP_SECRET")),
-		BotSecret:      strings.TrimSpace(os.Getenv("BOT_SECRET")),
 		EventMode:      lowerDefault(os.Getenv("EVENT_MODE"), EventModeWebhook),
 		HTTPAddr:       defaultStr(os.Getenv("HTTP_ADDR"), ":8080"),
 		DBPath:         defaultStr(os.Getenv("DB_PATH"), "./qpush.db"),
@@ -93,7 +91,6 @@ func (c *Config) Redacted() map[string]any {
 	return map[string]any{
 		"app_id":          c.AppID,
 		"app_secret":      maskSecret(c.AppSecret),
-		"bot_secret":      maskSecret(c.BotSecret),
 		"event_mode":      c.EventMode,
 		"http_addr":       c.HTTPAddr,
 		"db_path":         c.DBPath,
