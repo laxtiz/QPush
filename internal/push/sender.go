@@ -142,7 +142,7 @@ func (s *Sender) sendOnce(ctx context.Context, t *store.Target, m Message, p *qq
 		out.Content = m.Content
 	case KindMarkdown:
 		out.MsgType = qq.MsgTypeMarkdown
-		out.Markdown = m.Markdown
+		out.Markdown = NormalizeImageSizes(m.Markdown)
 	case KindCard:
 		out.MsgType = qq.MsgTypeCard
 		out.Card = &qq.Card{

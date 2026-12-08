@@ -203,6 +203,8 @@
 | 95 | 内联键盘容量 | 文档：最多 5 行，每行最多 5 个按钮 | 10 行按钮 → `40034029 内联键盘行/列超限`；5×5（25 个按钮）发送成功且客户端完整渲染 | ✅ 上限为 5×5；代码 `maxKeyboardRows=5` |
 | 96 | 按钮分组 / 样式 / Modal / 指令按钮 | `group_id`、`render_data.style`、`action.modal`、`action.enter` | 私聊实机：同组按钮点击后其余变灰；style 0/1/3/4 渲染正常；Modal 二次确认正常；单聊指令按钮 `enter=true` 直接发送 | ✅ 四项全部有效 |
 | 97 | `card.content` 子字段是否必填 | 文档：`type=tuwen` 时必须包括 title/description/url/pic_url | 缺任一字段均返回 `40011021 请求参数card.content.<字段>无效`；空 content 返回 `40011021 请求参数card.content无效` | ✅ 四个子字段全部必填，不能简化；`card.type` 仍可省略 |
+| 98 | Markdown 图片语法 | 文档示例为带尺寸的 `[image: text #208px #320px]` / 模板 `![img#618px #249px](url)` | `![头像#120px #120px](url)` 正常渲染；`![头像](url)` **完全不解析**，原样显示 `[头像]`；`![头像#0 #0](url)` 按原图比例自动缩放 | ✅ 尺寸不可省略；缺失时程序自动补 `#0 #0` |
+| 99 | Markdown 图片格式 | 文档未列出支持格式 | SVG 图片实测无法显示（JPEG / PNG 正常） | ⚠️ 不支持 SVG；上游应使用位图格式（png / jpeg / gif） |
 | 86 | Webhook 投递互动事件 | — | 05:21 连续 3 条 `INTERACTION_CREATE`（/help、/bind、/bind 确认）全部经 webhook 到达并处理成功 | ✅ 互动事件也走 webhook |
 | 87 | 端到端延迟（平台回调 → 处理完成） | — | 三条互动分别约 510ms / 229ms / 353ms | ✅ 含调用 QQ 发消息接口的耗时 |
 | 83 | WS 与 Webhook 并存 | — | **已测**：两者可同时存在，但事件只经 webhook 投递，未出现双推 | ✅ 无重复 |
