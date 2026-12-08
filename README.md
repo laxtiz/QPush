@@ -21,6 +21,8 @@ curl -fsSL https://raw.githubusercontent.com/laxtiz/QPush/main/install.sh | sh
 qpush version
 ```
 
+> `install.sh` 只负责下载、校验并放置二进制；不配置 systemd、环境变量、端口、域名或反向代理。运行方式和网关由你自行选择。
+
 配置**只来自环境变量**。二进制不会自动读取 `.env`：
 
 ```bash
@@ -45,8 +47,7 @@ qpush serve
 2. 安装单聊菜单与群指令面板（`AUTO_SETUP=false` 可关闭）
 3. 做一次 QQ 机器人身份自检
 
-长期部署建议用 systemd `EnvironmentFile` 或容器环境变量，见
-[`docs/DEPLOY.md`](docs/DEPLOY.md)。
+长期部署可用 systemd `EnvironmentFile`、容器/PaaS 环境变量，或其他你偏好的进程管理方式；示例见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
 让机器人收到一条消息（私聊或群内 @），即可自动采集 `openid`：
 

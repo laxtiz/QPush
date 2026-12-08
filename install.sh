@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# QPush 安装脚本：下载裸二进制、校验 SHA256 并安装。
+# QPush 安装脚本：只下载最新二进制、校验 SHA256 并放到指定目录。
+# 不创建 systemd 服务、不写配置、不涉及端口/域名/反向代理；这些由部署者自行选择。
 #
 #   curl -fsSL https://raw.githubusercontent.com/laxtiz/QPush/main/install.sh | sh
 #   VERSION=v0.2.0 sh install.sh
