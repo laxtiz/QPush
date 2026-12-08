@@ -30,6 +30,11 @@ type Config struct {
 	DeliveryTTL    time.Duration
 	CommandMention bool
 	Intents        uint32
+
+	// MCPToken 是管理型 MCP（POST /mcp）的 Bearer 凭证；为空表示关闭该端点。
+	// 单地址 MCP（/h/{token}/mcp）不需要它，凭证就是推送 token 本身。
+	MCPToken          string
+	MCPAllowedOrigins []string
 }
 
 // Load 读取并校验配置。
@@ -49,6 +54,9 @@ func Load() (*Config, error) {
 		DeliveryTTL:    durationDefault(os.Getenv("DELIVERY_TTL"), 30*24*time.Hour),
 		CommandMention: boolDefault(os.Getenv("COMMAND_REPLY_MENTION"), true),
 		Intents:        intentsDefault(os.Getenv("INTENTS")),
+
+		MCPToken:          strings.TrimSpace(os.Getenv("MCP_TOKEN")),
+		MCPAllowedOrigins: splitList(os.Getenv("MCP_ALLOWED_ORIGINS")),
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -68,6 +76,9 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("EVENT_MODE 必须是 %q 或 %q，当前为 %q",
 			EventModeWebhook, EventModeWebsocket, c.EventMode)
+	}
+	if c.MCPToken != "" && len(c.MCPToken) < 16 {
+		return fmt.Errorf("MCP_TOKEN 至少需要 16 个字符（或留空关闭管理型 MCP）")
 	}
 	return nil
 }
@@ -94,6 +105,8 @@ func (c *Config) Redacted() map[string]any {
 		"delivery_ttl":    c.DeliveryTTL.String(),
 		"cmd_mention":     c.CommandMention,
 		"intents":         c.Intents,
+		"mcp_token":       maskSecret(c.MCPToken),
+		"mcp_origins":     c.MCPAllowedOrigins,
 	}
 }
 
@@ -113,6 +126,18 @@ func defaultStr(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// splitList 解析逗号分隔的列表，去掉空项。
+func splitList(v string) []string {
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func lowerDefault(v, def string) string {

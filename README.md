@@ -8,6 +8,7 @@
 - 所有入站推送**先落库再处理**，失败与跳过均可查询
 - 主动推送权限**自动预检 + 熔断**，`/doctor` 可恢复
 - **全交互式 UI**：群内按钮回调、单聊菜单、群指令面板、入群欢迎菜单
+- **内置 MCP**：全局管理 `/mcp` + 每个推送地址独立 `/h/<token>/mcp`，Agent 接入即用
 
 ## 快速开始
 
@@ -41,6 +42,40 @@ curl -X POST http://127.0.0.1:9607/h/<token> \
 
 curl "http://127.0.0.1:9607/status/<req_id>?token=<token>"
 ```
+
+## MCP 接入
+
+QPush 内置两个 MCP 端点（Streamable HTTP，无需额外进程）：
+
+| 端点 | 作用 | 鉴权 |
+|---|---|---|
+| `POST /mcp` | 全局管理：目标 / 推送地址 / 全局日志 / 发送 | `Authorization: Bearer <MCP_TOKEN>` |
+| `POST /h/<token>/mcp` | 单地址：发送消息 + 查询本地址日志 | URL 中的推送 token |
+
+- 支持 MCP `2026-07-28`（现代）与 `2025-11-25` / `2025-06-18` / `2025-03-26`（旧版 initialize 握手）。
+- 只提供 `tools`：发送、查询投递、地址管理；不提供 SSE 长连接、resources、prompts。
+- **用法全部注入在 `initialize` / `server/discover` 的 `instructions` 与每个 tool 的 schema 中**，Agent 接入即可用，不需要额外文档。
+- 管理型 MCP 默认关闭：`.env` 设置 `MCP_TOKEN`（≥16 字符）并重启后启用。
+
+通用客户端配置（`url` + 请求头；具体字段名按客户端文档调整）：
+
+```json
+{
+  "mcpServers": {
+    "qpush-admin": {
+      "type": "http",
+      "url": "https://<host>/mcp",
+      "headers": {"Authorization": "Bearer <MCP_TOKEN>"}
+    },
+    "qpush-ci": {
+      "type": "http",
+      "url": "https://<host>/h/<token>/mcp"
+    }
+  }
+}
+```
+
+`/addr create` 与 `qpush token add` 会同时输出 Webhook 地址和对应的 MCP 地址。token 只显示一次，数据库只保存哈希。
 
 ## 子命令
 

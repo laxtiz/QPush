@@ -134,3 +134,31 @@ func TestDeleteMessageError(t *testing.T) {
 		t.Fatalf("期望错误码 40064004, 得到 %q (%v)", code, err)
 	}
 }
+
+func TestGroupInfo(t *testing.T) {
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"group_openid":"G1","group_name":"读书分享会","group_member_num":256}`))
+	}))
+	defer srv.Close()
+
+	tm := &TokenManager{token: "test-token", expiresAt: time.Now().Add(time.Hour)}
+	c := NewClient(tm, nil, WithBaseURL(srv.URL))
+
+	info, err := c.GroupInfo(context.Background(), "G1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v2/groups/G1/info" || gotAuth != "QQBot test-token" {
+		t.Fatalf("请求不符: path=%s auth=%s", gotPath, gotAuth)
+	}
+	if info.GroupName != "读书分享会" || info.GroupMemberNum != 256 {
+		t.Fatalf("解析不符: %+v", info)
+	}
+
+	if _, err := c.GroupInfo(context.Background(), ""); err == nil {
+		t.Fatal("group_openid 为空时应报错")
+	}
+}

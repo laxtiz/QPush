@@ -111,10 +111,12 @@ func (h *CommandHandler) handle(ctx context.Context, ev event.Event) {
 	}
 
 	targetType, openid := store.TypeUser, d.Author.UserOpenID
+	hintName := d.Author.Username
 	if isGroup {
-		targetType, openid = store.TypeGroup, d.GroupOpenID
+		// 群事件的 author.username 是发言人昵称，不是群名，不能写进群目标。
+		targetType, openid, hintName = store.TypeGroup, d.GroupOpenID, ""
 	}
-	target, err := h.store.EnsureTarget(ctx, targetType, openid, d.Author.Username)
+	target, err := h.store.EnsureTarget(ctx, targetType, openid, hintName)
 	if err != nil {
 		h.log.Error("命令处理：写入目标失败", "err", err)
 		return
@@ -243,7 +245,10 @@ func (h *CommandHandler) cmdAddrCreate(ctx context.Context, t *store.Target, arg
 	var b strings.Builder
 	fmt.Fprintf(&b, "✅ **已创建推送地址**\n\n")
 	fmt.Fprintf(&b, "别名：%s\n\n", name)
+	b.WriteString("**Webhook 推送地址**\n")
 	fmt.Fprintf(&b, "```\n%s/h/%s\n```\n\n", base, raw)
+	b.WriteString("**Agent MCP 地址**\n")
+	fmt.Fprintf(&b, "```\n%s/h/%s/mcp\n```\n\n", base, raw)
 	b.WriteString("⏳ 该消息将在 1 分钟后撤回，请及时复制\n\n")
 	if warn := h.permissionWarning(ctx, t); warn != "" {
 		b.WriteString(warn)
@@ -385,6 +390,10 @@ func (h *CommandHandler) cmdDoctor(ctx context.Context, t *store.Target) string 
 		}
 		rows = append(rows, [2]string{"用户", orDefault(info.Username, "-")})
 		rows = append(rows, [2]string{"主动推送", allowText(info.AllowProactiveMsg)})
+		if info.Username != "" && info.Username != t.DisplayName {
+			t.DisplayName = info.Username
+			_ = h.store.UpdateDisplayName(ctx, t.ID, info.Username)
+		}
 		if info.AllowProactiveMsg != nil {
 			allow := allowFromBool(*info.AllowProactiveMsg)
 			t.AllowProactive = allow
@@ -393,6 +402,16 @@ func (h *CommandHandler) cmdDoctor(ctx context.Context, t *store.Target) string 
 		}
 
 	case store.TypeGroup:
+		if info, err := h.client.GroupInfo(ctx, t.OpenID); err != nil {
+			rows = append(rows, [2]string{"群名称", "查询失败" + codeSuffix(qq.ErrorCode(err))})
+		} else {
+			rows = append(rows, [2]string{"群名称", orDefault(info.GroupName, "-")})
+			if info.GroupName != "" && info.GroupName != t.DisplayName {
+				t.DisplayName = info.GroupName
+				_ = h.store.UpdateDisplayName(ctx, t.ID, info.GroupName)
+			}
+		}
+
 		st, err := h.client.GroupBotState(ctx, t.OpenID)
 		if err != nil {
 			fallback = fmt.Sprintf("查询接口失败%s\n\n%s", codeSuffix(qq.ErrorCode(err)), h.probeFallback(ctx, t))

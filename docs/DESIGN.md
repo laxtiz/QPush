@@ -125,8 +125,17 @@ qpush/
 │   │   └── normalize.go        # native payload → Message
 │   ├── mq/
 │   │   └── worker.go           # 投递队列（重启可恢复）
-│   └── httpapi/
-│       └── api.go              # /h/{token}{/format} + /status + /recent
+│   ├── ingest/
+│   │   └── ingest.go           # 入站统一入口：解析→落库→入队（HTTP 与 MCP 共用）
+│   ├── httpapi/
+│   │   └── api.go              # /h/{token}{/format} + /status + /recent
+│   └── mcp/
+│       ├── server.go           # Streamable HTTP、双时代协议、鉴权/Origin
+│       ├── protocol.go         # JSON-RPC 信封、版本与错误码
+│       ├── tools_token.go      # /h/{token}/mcp 工具
+│       ├── tools_global.go     # /mcp 管理工具
+│       ├── send.go             # MCP 参数 → native payload（复用 ingest）
+│       └── instructions.go     # 注入给 Agent 的使用说明
 ├── migrations/
 │   ├── migrations.go           # go:embed
 │   └── 0001_init.sql
@@ -143,11 +152,13 @@ qpush/
 依赖方向（单向，无环）：
 
 ```
-cmd → httpapi / event / handler / store
-httpapi → push → qq
+cmd → httpapi / mcp / ingest / event / handler / store
+httpapi → ingest
+mcp → ingest
+ingest → push → store
+mq → push → store
 event → handler → push
 handler → store
-push → store
 qq → config
 ```
 
@@ -170,6 +181,8 @@ qq → config
 | `PUSH_PRECHECK_TTL` | | `60s` | 权限缓存时长；`0` 表示每次推送都查询 |
 | `COMMAND_REPLY_MENTION` | | `true` | 群内命令回复是否 @ 发送者（`<qqbot-at-user>`，仅 Markdown 支持） |
 | `INTENTS` | | `100663296` | WS 事件订阅位；默认 `1<<25 \| 1<<26`（群/单聊 + 互动）。可填十进制或 `0x` |
+| `MCP_TOKEN` | | 空 | 管理型 MCP（`POST /mcp`）的 Bearer 凭证；**留空则关闭**，至少 16 字符 |
+| `MCP_ALLOWED_ORIGINS` | | 空 | 额外允许的浏览器 `Origin`（逗号分隔）；同源始终允许 |
 | `LOG_LEVEL` | | `info` | `debug` / `info` / `warn` / `error` |
 | `LOG_FORMAT` | | `text` | `text` / `json` |
 
@@ -343,6 +356,30 @@ CREATE INDEX IF NOT EXISTS idx_tokens_target  ON push_tokens(target_id);
 | 省略 `msg_type` | 按字段推断：有 `card`→8，有 `markdown`→2，有 `content`→0 |
 | `msg_type=8` | v0 返回 `501 card_not_implemented` |
 
+### 7.4 MCP（Streamable HTTP）
+
+| 方法 | 路径 | 作用 | 鉴权 |
+|---|---|---|---|
+| POST | `/mcp` | 全局管理：目标 / 地址 / 全局日志 / 发送 | `Authorization: Bearer <MCP_TOKEN>`；未配置时 `503` |
+| POST | `/h/{token}/mcp` | 单地址：发送 + 本地址日志 | URL 中的推送 token（撤销立即 `404`） |
+| OPTIONS | 同上 | CORS 预检 | 同源或 `MCP_ALLOWED_ORIGINS` 白名单 |
+| GET / DELETE | 同上 | `405`（不提供 SSE 长连接与 session） | — |
+
+**协议**：同时支持现代 `2026-07-28`（无握手、每请求 `_meta`）与旧版 `2025-11-25/2025-06-18/2025-03-26`（`initialize` 握手）。逐请求判定：版本属于 2025 系列 → 旧版；`2026-07-28` 或 `server/discover` → 现代；无版本 → 旧版兜底。
+
+**工具**：
+
+- 单地址：`send_message`、`list_deliveries`、`get_delivery`、`get_address`
+- 全局：`send_message`、`list_targets`、`list_tokens`、`create_token`、`revoke_token`、`list_deliveries`、`get_delivery`
+
+**关键约束**：
+
+- `send_message` 的 `text` / `markdown` / `card` 三选一；服务端转回 native JSON 后仍走 `push.ParseNative`，再经 `ingest.Submit` 落库入队。
+- 投递仍是异步队列；工具返回 `req_id`，可用 `get_delivery` 轮询或 `wait_seconds` 等待。
+- `create_token` / `revoke_token` 必须先预览、再 `confirm=true`（对齐 D34）。
+- 用法注入在 `initialize` / `server/discover` 的 `instructions` 与每个 tool 的 description/schema 中；**不单独写 Agent 文档**。
+- 单地址 MCP 只按 `token_id` 过滤日志；跨 token 查询返回 not found。
+
 ---
 
 ## 8. QQ 事件接入
@@ -416,6 +453,8 @@ CREATE INDEX IF NOT EXISTS idx_tokens_target  ON push_tokens(target_id);
 | `C2C_MSG_REJECT` | `1<<25` | `last_push_ok = 0`（仅提示，不阻断发送） |
 | `C2C_MESSAGE_CREATE` | `1<<25` | 命令处理 |
 | 其他 | — | `DEBUG` 记录后忽略 |
+
+**目标展示名**：事件里没有群名称，单聊昵称也可能变化。因此首次采集到目标时，异步调用 `GET /v2/users/{openid}/info`（`username`）或 `GET /v2/groups/{group_openid}/info`（`group_name`）写入 `targets.display_name`；每个目标每进程最多尝试一次，失败不阻塞事件。`/doctor` 会再次拉取并刷新。群信息接口为 30 QPM，非白名单机器人可能返回 `11253`，此时保留已有名称。事件中的昵称只作为新建目标的临时兜底，**不得覆盖已拉取到的名称**。
 
 **关于 `*_MSG_RECEIVE` / `*_MSG_REJECT`**：
 
@@ -842,8 +881,9 @@ POST /h/{token}[/format]
 
 | 目标 | 接口 | 关键字段 |
 |---|---|---|
-| 用户 | `GET /v2/users/{openid}/info` | `allow_proactive_msg` |
+| 用户 | `GET /v2/users/{openid}/info` | `allow_proactive_msg`、`username` |
 | 群 | `GET /v2/groups/{openid}/bot_state` | `allow_proactive_msg`、`recv_msg_setting`、`member_role` |
+| 群名称 | `GET /v2/groups/{openid}/info` | `group_name`（失败不影响自检，仅展示错误码） |
 
 因此 `/doctor` **优先查接口**，不发消息、不消耗主动额度：
 
@@ -1080,6 +1120,14 @@ vim .env
 | D37 | 按钮 UI 使用 5×5 + 分组 + 样式 + Modal | 实机验证四项均有效；Modal 让创建/撤销少一次消息往返，分组防连点，样式表达层级；手打命令仍走确认页 |
 | D38 | Markdown 图片缺尺寸时自动补 `#0 #0` | QQ 只在 alt 带 `#宽px #高px` 时渲染图片，`#0` 表示按原图比例缩放；纯字符串处理，无需预下载图片，避免网络与 SSRF 风险 |
 | D39 | 卡片失败先降 Markdown 再纯文本 | 图片转存失败时保留标题/描述/链接/图片的可读版本，Markdown 图片带 `#0 #0` 可自动缩放；仍失败才铺平为纯文本 |
+| D40 | MCP 与 HTTP 共用 `ingest.Submit` | 两条入口只在协议层不同；解析、落库、入队、发送、降级、预检、熔断全部复用，避免行为漂移 |
+| D41 | 单地址 MCP 以推送 token 为凭证 | 与 Webhook 地址同权；只能发往该目标、只能查该 token 的日志；撤销立即失效 |
+| D42 | 管理型 MCP 默认关闭，用 `MCP_TOKEN` 开启 | 全局端点可创建/撤销凭证并向任意目标发送；不做 loopback 绕过（反向代理下 `RemoteAddr` 同样是 127.0.0.1） |
+| D43 | MCP 同时支持现代与旧版协议 | 2026-07-28 已移除 initialize，但主流 Agent 客户端仍在旧版；逐请求判定，两套结果形态 |
+| D44 | 仅用 `instructions` + tool schema 注入用法 | Agent 接入即用，不维护第二份文档；文档只面向运维 |
+| D45 | 创建/撤销类 MCP 工具强制 `confirm` 两阶段 | 与 `/addr` 的二次确认一致；MCP 客户端通常不会替模型点确认，必须由工具自身保证无副作用预览 |
+| D46 | 目标名称以 OpenAPI 为准，首次采集异步拉取、`/doctor` 刷新 | 群事件本身没有群名；`groups/.../info` 有 30 QPM 与 `11253` 限制，不能每条消息都查；事件昵称只作新目标兜底 |
+| D47 | `get_address` 与 `list_tokens` 共用同一个 address 结构 | 两个工具面向同一实体，字段必须一致：`id/name/token_hint/status/created_at/revoked_at/target` |
 
 ---
 
@@ -1123,6 +1171,7 @@ vim .env
 | P4 | 命令菜单（`/addr create`、`/addr list`、`/msg list`、`/doctor`） | ✅ 完成（菜单/面板已安装，按钮与权限已实测） |
 | P5 | Webhook 事件源（Ed25519 验签 + `op=12/13`） | ✅ 完成（真实回调经 Cloudflare Tunnel 验证通过） |
 | P6 | 频控精确化、错误报告冷却、观测面板 | ⏳ 部分完成（最小间隔限速已实现） |
+| P7 | MCP 服务：全局 `/mcp` + 每地址 `/h/<token>/mcp`，双时代协议 | ✅ 完成 |
 
 ### 18.1 P2 验收记录（2026-12-08）
 

@@ -21,11 +21,10 @@ type PushToken struct {
 	RevokedAt *time.Time
 }
 
-// TokenWithTarget 便于命令行展示。
+// TokenWithTarget 便于命令行与 MCP 展示（含完整目标信息）。
 type TokenWithTarget struct {
 	PushToken
-	TargetType   string
-	TargetOpenID string
+	Target Target
 }
 
 // TokenLen 生成的 token 长度（hex 字符数）。
@@ -129,7 +128,8 @@ func (s *Store) GetTokenByID(ctx context.Context, id int64) (*PushToken, error) 
 func (s *Store) ListTokens(ctx context.Context) ([]TokenWithTarget, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT t.id, t.token_hint, t.target_id, t.name, t.created_at, COALESCE(t.revoked_at, 0),
-		       g.type, g.openid
+		       g.id, g.type, g.openid, g.display_name, g.allow_proactive, g.allow_source,
+		       g.allow_checked_at, g.last_error_code, g.recv_msg_setting, g.last_seen, g.created_at
 		FROM push_tokens t JOIN targets g ON g.id = t.target_id
 		ORDER BY t.id
 	`)
@@ -142,8 +142,11 @@ func (s *Store) ListTokens(ctx context.Context) ([]TokenWithTarget, error) {
 	for rows.Next() {
 		var it TokenWithTarget
 		var createdAt, revokedAt int64
+		var allowCheckedAt, lastSeen, targetCreatedAt int64
 		if err := rows.Scan(&it.ID, &it.TokenHint, &it.TargetID, &it.Name, &createdAt, &revokedAt,
-			&it.TargetType, &it.TargetOpenID); err != nil {
+			&it.Target.ID, &it.Target.Type, &it.Target.OpenID, &it.Target.DisplayName,
+			&it.Target.AllowProactive, &it.Target.AllowSource, &allowCheckedAt,
+			&it.Target.LastErrorCode, &it.Target.RecvMsgSetting, &lastSeen, &targetCreatedAt); err != nil {
 			return nil, err
 		}
 		it.CreatedAt = time.Unix(createdAt, 0)
@@ -151,9 +154,24 @@ func (s *Store) ListTokens(ctx context.Context) ([]TokenWithTarget, error) {
 			v := time.Unix(revokedAt, 0)
 			it.RevokedAt = &v
 		}
+		it.Target.AllowCheckedAt = unixToTime(allowCheckedAt)
+		it.Target.LastSeen = unixToTime(lastSeen)
+		it.Target.CreatedAt = unixToTime(targetCreatedAt)
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// RevokeTokenByID 按主键撤销指定 token。
+func (s *Store) RevokeTokenByID(ctx context.Context, id int64) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE push_tokens SET revoked_at = ?
+		WHERE id = ? AND revoked_at IS NULL
+	`, time.Now().Unix(), id)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // RevokeTokensByName 撤销某个目标下指定名字的 token；name 为空则撤销该目标全部。

@@ -2,32 +2,26 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"qpush/internal/logx"
-	"qpush/internal/mq"
-	"qpush/internal/push"
+	"qpush/internal/ingest"
 	"qpush/internal/store"
 )
-
-// maxPayload 是单条入站请求体上限。
-const maxPayload = 64 << 10 // 64 KiB
 
 // API 提供对外推送与查询接口。
 type API struct {
 	store  *store.Store
-	worker *mq.Worker
-	log    *slog.Logger
+	ingest *ingest.Ingest
 }
 
 // New 创建 API。
-func New(st *store.Store, w *mq.Worker, log *slog.Logger) *API {
-	return &API{store: st, worker: w, log: log}
+func New(st *store.Store, in *ingest.Ingest) *API {
+	return &API{store: st, ingest: in}
 }
 
 // Register 注册路由。
@@ -56,7 +50,7 @@ func (a *API) handlePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPayload+1))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, ingest.MaxPayload+1))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "body_too_large"})
 		return
@@ -66,47 +60,21 @@ func (a *API) handlePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	msg, err := push.ParseNative(body)
+	d, err := a.ingest.Submit(r.Context(), tok, target, "native", body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		var pe *ingest.PayloadError
+		switch {
+		case errors.As(err, &pe):
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": pe.Error()})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "internal_error"})
+		}
 		return
 	}
-
-	reqID := logx.ReqID()
-	d := &store.Delivery{
-		ReqID:        reqID,
-		TokenID:      tok.ID,
-		TargetID:     target.ID,
-		SourceFormat: "native",
-		MsgType:      kindToMsgType(msg.Kind),
-		Status:       store.StatusQueued,
-		Payload:      body,
-		PayloadBytes: len(body),
-		CreatedAt:    time.Now(),
-	}
-	if err := a.store.CreateDelivery(r.Context(), d); err != nil {
-		a.log.Error("写入投递记录失败", "req_id", reqID, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "internal_error"})
-		return
-	}
-
-	if !a.worker.Enqueue(reqID) {
-		a.log.Warn("队列已满，投递将在下一轮兜底重试", "req_id", reqID)
-	}
-
-	a.log.Info("收到入站推送",
-		"req_id", reqID,
-		"token_hint", tok.TokenHint,
-		"target", target.Type+":"+target.OpenID,
-		"msg_type", d.MsgType,
-		"bytes", len(body))
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":     true,
-		"req_id": reqID,
+		"req_id": d.ReqID,
 		"status": store.StatusQueued,
 	})
 }
@@ -180,17 +148,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-func kindToMsgType(k push.Kind) int {
-	switch k {
-	case push.KindMarkdown:
-		return 2
-	case push.KindCard:
-		return 8
-	default:
-		return 0
-	}
 }
 
 func formatTime(t time.Time) string {

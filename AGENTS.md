@@ -31,8 +31,9 @@ mise run build                                                        # → bin/
 
 - 入站通道故障**不影响**第三方通知投递；反之亦然的边界见 `docs/DESIGN.md` §8.1。
 - 入口：`cmd/qpush/main.go`（全部子命令 + serve 组装）；`cmd/qpush/setup.go`（菜单/面板）。
-- 包职责：`qq`(OpenAPI 封装) / `push`(归一化+降级+预检熔断) / `mq`(投递队列) / `httpapi`(对外接口) / `event`(WS+Webhook+总线) / `handler`(命令、按钮、欢迎) / `store`(SQLite)。
-- 路由：`POST /h/{token}`、`POST /h/{token}/{format}`、`GET /h/{token}/recent`、`GET /status/{req_id}`、`/qq/events`、`/healthz`。
+- 包职责：`qq`(OpenAPI 封装) / `push`(归一化+降级+预检熔断) / `mq`(投递队列) / `ingest`(入站统一落库入队) / `httpapi`(对外接口) / `mcp`(MCP 服务) / `event`(WS+Webhook+总线) / `handler`(命令、按钮、欢迎) / `store`(SQLite)。
+- 路由：`POST /h/{token}`、`POST /h/{token}/{format}`、`GET /h/{token}/recent`、`GET /status/{req_id}`、`/qq/events`、`/healthz`
+- MCP 路由：`POST /mcp`（全局管理，需 `MCP_TOKEN`）、`POST /h/{token}/mcp`（单地址，token 即凭证）；`GET`/`DELETE` 一律 405（不做 SSE/session），`OPTIONS` 按 `MCP_ALLOWED_ORIGINS` 做 CORS 预检。
 
 ## QQ 平台硬规则（已实测，别再猜）
 
@@ -49,12 +50,17 @@ mise run build                                                        # → bin/
 - `cmd-enter` 无 `show` 参数（自动发送需展示全文），`cmd-input` 才有（手动发送）——这是 QQ 有意设计，不要试图统一。
 - WS 的 Gateway 地址、心跳间隔、`expires_in` **一律运行时读取**，不要硬编码。
 - 群接收模式查询字段 `recv_msg_setting`：`all` / `only_mention` / `mention_and_context` / 空串（刚入群）。
+- 目标展示名：用户昵称查 `/v2/users/{openid}/info`，群名查 `/v2/groups/{openid}/info`（30 QPM，非白名单可能 `11253`）。首次采集异步拉取一次，`/doctor` 刷新；事件里的昵称不得覆盖已拉取到的名称。
 
 ## 代码约定
 
 - **敏感操作二次确认**：`/addr create`、`/addr revoke` 首调用只返回确认页，内部用 `--yes` 标记才执行。
 - 权限只覆盖 `/addr create`、`/addr revoke`（群内需 owner/admin）；其余命令对所有人开放。按钮权限**按按钮**设置：敏感按钮 `permission.type=1`，查询类 `2`。
 - 所有出站消息走 `push.Sender.Send`（命令回复与外部推送共用），降级链与熔断只在这一处实现。
+- 所有入站推送（HTTP 与 MCP）走 `ingest.Submit`；不要在 `mcp` 或 `httpapi` 里另写一遍“解析→落库→入队”。
+- MCP 用法必须注入在 `initialize`/`server/discover` 的 `instructions` 与 tool description/schema 中，**不要另写 Agent 文档**；改工具行为时同步改这两处。
+- MCP 双时代：`2026-07-28`（现代，逐请求 `_meta`）与 2025 系列（`initialize` 握手）都必须能用；改协议层时两个方向都要测。
+- `/mcp` 不做 loopback 绕过（反代下 `RemoteAddr` 也是 127.0.0.1）；`MCP_TOKEN` 为空必须保持 503。
 - 日志安全：`Identify`/`Resume` 载荷含 `access_token`，**禁止记录载荷内容**（只记 op 和长度）。`config.Redacted()` 输出脱敏密钥。
 - `data/` 含 SQLite 与未脱敏原始事件（openid、昵称、`auth_token`），**已 gitignore，不要提交或粘贴**。
 

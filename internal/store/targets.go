@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -49,7 +50,9 @@ func (s *Store) EnsureTarget(ctx context.Context, typ, openid, displayName strin
 		ON CONFLICT(openid) DO UPDATE SET
 			last_seen = excluded.last_seen,
 			display_name = CASE
-				WHEN excluded.display_name <> '' THEN excluded.display_name
+				WHEN excluded.display_name <> ''
+				     AND (targets.display_name = '' OR targets.display_name = excluded.display_name)
+				THEN excluded.display_name
 				ELSE targets.display_name END
 	`, typ, openid, displayName, now, now)
 	if err != nil {
@@ -92,6 +95,20 @@ func (s *Store) GetTargetByID(ctx context.Context, id int64) (*Target, error) {
 		return nil, err
 	}
 	return s.GetTargetByOpenID(ctx, openid)
+}
+
+// UpdateDisplayName 更新目标的展示名（用户昵称 / 群名称）。
+// 空字符串不覆盖，避免接口暂时缺字段时把已有名字清掉。
+func (s *Store) UpdateDisplayName(ctx context.Context, id int64, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE targets SET display_name = ? WHERE id = ?`, name, id)
+	if err != nil {
+		return fmt.Errorf("更新展示名失败: %w", err)
+	}
+	return nil
 }
 
 // UpdateAllow 更新主动推送权限与来源。

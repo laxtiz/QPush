@@ -145,8 +145,11 @@ func TestAddrCreateRecallIntent(t *testing.T) {
 	if res.recallAfter != time.Minute {
 		t.Fatalf("创建成功应安排 1 分钟后撤回, 得到 %v", res.recallAfter)
 	}
-	if !strings.Contains(res.text, "```") || !strings.Contains(res.text, "/h/") {
-		t.Fatalf("响应应包含代码块包裹的推送地址: %q", res.text)
+	if strings.Count(res.text, "```") != 4 {
+		t.Fatalf("推送地址与 MCP 地址应各自使用独立代码块: %q", res.text)
+	}
+	if !strings.Contains(res.text, "/h/") || !strings.Contains(res.text, "/mcp") {
+		t.Fatalf("响应应同时包含推送地址与 MCP 地址: %q", res.text)
 	}
 	if !strings.Contains(res.text, "1 分钟后撤回") {
 		t.Fatal("响应应提示撤回时间")

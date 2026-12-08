@@ -35,6 +35,8 @@ chmod 600 .env
 | `DELIVERY_TTL` | | 投递记录保留时长，默认 `720h`（30 天） |
 | `COMMAND_REPLY_MENTION` | | 群内回复是否 @ 发送者，默认 `true` |
 | `INTENTS` | | WS 订阅位，默认 `1<<25 \| 1<<26`（群/单聊 + 互动） |
+| `MCP_TOKEN` | | 管理型 MCP（`POST /mcp`）的 Bearer 凭证；留空关闭，至少 16 字符，生成：`openssl rand -hex 24` |
+| `MCP_ALLOWED_ORIGINS` | | 额外允许的浏览器 Origin，逗号分隔；命令行 Agent 通常不需要 |
 
 ---
 
@@ -139,6 +141,29 @@ server {
 
 > 直连反代比隧道少一跳，稳定性与延迟都更好。
 
+### 5.3 MCP 端点
+
+| 路径 | 用途 | 鉴权 |
+|---|---|---|
+| `POST /mcp` | 全局管理：目标 / 地址 / 全局日志 / 发送 | `Authorization: Bearer <MCP_TOKEN>` |
+| `POST /h/<token>/mcp` | 单地址：发送 + 本地址日志 | URL 中的推送 token |
+
+- 管理型 MCP 默认关闭；`MCP_TOKEN` 未设置时 `/mcp` 返回 `503`。轮换 token 需改 `.env` 并重启。
+- 单地址 MCP 的安全边界与 Webhook 地址相同：拿到 URL 即可向该目标发消息、看该地址日志；撤销 token 后立即 `404`。
+- **反代会把完整路径写进访问日志**，其中包含推送 token；生产环境应限制日志访问，或关闭该路径的访问日志。
+- 只支持 Streamable HTTP POST，不提供 SSE（`GET` 返回 `405`）。旧版 HTTP+SSE（2024-11-05）客户端无法接入。
+- 浏览器型 MCP 客户端需要把其 Origin 加进 `MCP_ALLOWED_ORIGINS`；命令行 Agent 通常不带 Origin。
+- 自检：
+
+```bash
+curl -sS https://push.example.com/mcp \
+  -H "Authorization: Bearer $MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: server/discover" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}'
+```
+
 ---
 
 ## 6. 进程守护
@@ -220,6 +245,8 @@ qpush deliveries list
 - `data/` 下包含 SQLite 与原始事件载荷（openid、昵称、`auth_token`），**不要外传**
 - 日志会脱敏密钥（形如 `ag****DZ`），且**不记录** `access_token` 与认证载荷
 - 推送 token 只存 sha256，创建时展示一次，丢失需重新创建
+- `MCP_TOKEN` 与推送 token 同等敏感；`/mcp` 可创建/撤销地址并向任意目标发消息，不要暴露给非管理员
+- 单地址 MCP 的 URL 含完整 token，与 Webhook 地址一样按密钥管理
 
 ---
 

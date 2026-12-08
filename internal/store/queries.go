@@ -142,6 +142,123 @@ func (s *Store) recentDeliveriesByTarget(ctx context.Context, targetID int64, li
 	return out, rows.Err()
 }
 
+// DeliveryQuery 是投递日志查询条件；零值表示不过滤。
+type DeliveryQuery struct {
+	TokenID  int64
+	TargetID int64
+	Status   string
+	Limit    int
+	Offset   int
+}
+
+// ListDeliveries 按条件分页查询投递记录（不含 payload）。
+func (s *Store) ListDeliveries(ctx context.Context, q DeliveryQuery) ([]Delivery, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where := ""
+	args := []any{}
+	add := func(cond string, v any) {
+		if where == "" {
+			where = "WHERE "
+		} else {
+			where += " AND "
+		}
+		where += cond
+		args = append(args, v)
+	}
+	if q.TokenID > 0 {
+		add("token_id = ?", q.TokenID)
+	}
+	if q.TargetID > 0 {
+		add("target_id = ?", q.TargetID)
+	}
+	if q.Status != "" {
+		add("status = ?", q.Status)
+	}
+	args = append(args, limit, offset)
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, req_id, COALESCE(token_id, 0), COALESCE(target_id, 0), source_format, msg_type, status,
+		       attempts, fallback, qq_code, error, payload_bytes, created_at, finished_at
+		FROM deliveries
+		`+where+`
+		ORDER BY id DESC LIMIT ? OFFSET ?
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Delivery
+	for rows.Next() {
+		var d Delivery
+		var fallback int
+		var createdAt, finishedAt int64
+		if err := rows.Scan(&d.ID, &d.ReqID, &d.TokenID, &d.TargetID, &d.SourceFormat, &d.MsgType, &d.Status,
+			&d.Attempts, &fallback, &d.QQCode, &d.Error, &d.PayloadBytes, &createdAt, &finishedAt); err != nil {
+			return nil, err
+		}
+		d.Fallback = fallback != 0
+		d.CreatedAt = time.Unix(createdAt, 0)
+		d.FinishedAt = unixToTime(finishedAt)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// FindDeliveryByTokenPrefix 按 req_id 前缀查找，且只限某个推送 token 名下。
+// 要求前缀至少 4 位；命中多条时返回 ErrAmbiguous。
+func (s *Store) FindDeliveryByTokenPrefix(ctx context.Context, tokenID int64, prefix string) (*Delivery, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, req_id, COALESCE(token_id, 0), COALESCE(target_id, 0), source_format, msg_type, status,
+		       attempts, fallback, qq_code, error, payload_bytes, created_at, finished_at
+		FROM deliveries
+		WHERE token_id = ? AND req_id LIKE ?
+		ORDER BY id DESC LIMIT 2
+	`, tokenID, prefix+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var found []Delivery
+	for rows.Next() {
+		var d Delivery
+		var fallback int
+		var createdAt, finishedAt int64
+		if err := rows.Scan(&d.ID, &d.ReqID, &d.TokenID, &d.TargetID, &d.SourceFormat, &d.MsgType, &d.Status,
+			&d.Attempts, &fallback, &d.QQCode, &d.Error, &d.PayloadBytes, &createdAt, &finishedAt); err != nil {
+			return nil, err
+		}
+		d.Fallback = fallback != 0
+		d.CreatedAt = time.Unix(createdAt, 0)
+		d.FinishedAt = unixToTime(finishedAt)
+		found = append(found, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	switch len(found) {
+	case 0:
+		return nil, ErrNotFound
+	case 1:
+		return &found[0], nil
+	default:
+		return nil, ErrAmbiguous
+	}
+}
+
 // FindDeliveryByPrefix 按 req_id 前缀查找（类似 git 短 ID）。
 // 要求前缀至少 4 位，避免全表匹配；命中多条时返回 ErrAmbiguous。
 func (s *Store) FindDeliveryByPrefix(ctx context.Context, targetID int64, prefix string) (*Delivery, error) {

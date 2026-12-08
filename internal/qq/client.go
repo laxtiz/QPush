@@ -290,6 +290,30 @@ func (c *Client) GroupBotState(ctx context.Context, groupOpenID string) (*GroupB
 	return &out, nil
 }
 
+// GroupInfo 是 GET /v2/groups/{openid}/info 的响应。
+type GroupInfo struct {
+	GroupOpenID      string   `json:"group_openid"`
+	GroupName        string   `json:"group_name"`
+	GroupFingerMemo  string   `json:"group_finger_memo"`
+	GroupClassText   string   `json:"group_class_text"`
+	GroupTags        []string `json:"group_tags"`
+	GroupMemberNum   int      `json:"group_member_num"`
+	UnionGroupOpenID string   `json:"union_group_openid"`
+}
+
+// GroupInfo 查询群基本信息（群名称等）。
+// 文档标注该接口仅白名单机器人可用，可能返回 11253。
+func (c *Client) GroupInfo(ctx context.Context, groupOpenID string) (*GroupInfo, error) {
+	if groupOpenID == "" {
+		return nil, fmt.Errorf("group_openid 为空")
+	}
+	var out GroupInfo
+	if err := c.get(ctx, "/v2/groups/"+groupOpenID+"/info", &out, nil); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Gateway 获取 WebSocket 接入点。
 // 返回的 url 形如 wss://api.bot.qq.com/websocket/，需再走 Hello/Identify 握手。
 func (c *Client) Gateway(ctx context.Context) (string, error) {

@@ -16,7 +16,9 @@ import (
 	"qpush/internal/event"
 	"qpush/internal/handler"
 	"qpush/internal/httpapi"
+	"qpush/internal/ingest"
 	"qpush/internal/logx"
+	"qpush/internal/mcp"
 	"qpush/internal/mq"
 	"qpush/internal/push"
 	"qpush/internal/qq"
@@ -87,9 +89,15 @@ func usage() {
   qpush setup [--dry-run]                  安装单聊菜单与群聊指令面板
   qpush serve                              启动 HTTP 服务
 
+MCP（供 Agent 调用）:
+  POST /mcp                    全局管理：目标 / 推送地址 / 全局日志 / 发送（需 MCP_TOKEN）
+  POST /h/<token>/mcp          单地址：发送消息 + 查询本地址日志（token 即凭证）
+  GET  /mcp 等                 返回 405（不提供 SSE 长连接）
+
 说明:
   - openid 不是 QQ 号，需要从 QQ 事件中采集（机器人收到消息后自动入库）
   - 推送 URL 形如 https://<host>/h/<token>，可追加 /native|/telegram|/discord
+  - MCP 用法通过 initialize/discover 的 instructions 与 tool schema 注入，Agent 无需额外文档
 `)
 }
 
@@ -322,6 +330,7 @@ func runToken(args []string) error {
 		fmt.Printf("  target: %s:%s\n", target.Type, target.OpenID)
 		fmt.Printf("  name:   %s\n", *name)
 		fmt.Printf("  url:    %s/h/%s\n", base, raw)
+		fmt.Printf("  mcp:    %s/h/%s/mcp\n", base, raw)
 		fmt.Printf("  tip:    该 URL 只显示一次，请立即保存\n")
 
 	case "list":
@@ -340,7 +349,7 @@ func runToken(args []string) error {
 				status = "revoked"
 			}
 			fmt.Printf("%-4d %-8s %-10s %-6s %-8s %s\n",
-				it.ID, it.TokenHint, it.TargetType,
+				it.ID, it.TokenHint, it.Target.Type,
 				truncate(it.Name, 6), status, it.CreatedAt.Format("01-02 15:04"))
 		}
 
@@ -507,7 +516,7 @@ func runServe() error {
 	rawDir := filepath.Join(filepath.Dir(cfg.DBPath), "raw-events")
 	recorder := event.NewRawRecorder(rawDir, log)
 	router := event.NewRouter(log, recorder)
-	handler.RegisterTargets(router, st, log)
+	handler.RegisterTargets(router, st, client, log)
 
 	// 投递流水线
 	sender := push.NewSender(client, st, log, cfg.PushPrecheck, cfg.PrecheckTTL)
@@ -516,6 +525,9 @@ func runServe() error {
 	handler.RegisterWelcome(router, cmdHandler, log)
 	worker := mq.New(st, sender, log, 256)
 	go worker.Run(ctx)
+
+	// 所有入站推送（HTTP / MCP）统一经 ingest 落库并入队
+	ing := ingest.New(st, worker, log)
 
 	// 待撤回消息（含 token 的推送地址消息），落库后由 worker 在到期时撤回
 	recallWorker := mq.NewRecallWorker(st, client, log)
@@ -558,7 +570,22 @@ func runServe() error {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Write([]byte(`{"ok":true}` + "\n"))
 	})
-	httpapi.New(st, worker, log).Register(mux)
+	httpapi.New(st, ing).Register(mux)
+
+	// MCP：全局管理（/mcp，需 MCP_TOKEN）+ 每个推送地址独立（/h/{token}/mcp）
+	mcpSrv := mcp.New(st, ing, log, mcp.Options{
+		AdminToken:     cfg.MCPToken,
+		AllowedOrigins: cfg.MCPAllowedOrigins,
+		BaseURL:        cfg.PublicBaseURL,
+		Version:        "dev",
+	})
+	mcpSrv.Register(mux)
+	if mcpSrv.AdminEnabled() {
+		log.Info("管理型 MCP 已启用", "path", "/mcp", "token", maskToken(cfg.MCPToken), "origins", cfg.MCPAllowedOrigins)
+	} else {
+		log.Warn("管理型 MCP 未启用（MCP_TOKEN 未设置）", "path", "/mcp")
+	}
+	log.Info("单地址 MCP 已启用", "path", "/h/{token}/mcp")
 
 	// Webhook 事件源常驻（与 EVENT_MODE 无关）。
 	// 官方 SDK 用 AppSecret 做 Ed25519 验签；BOT_SECRET 仅作为显式覆盖。
@@ -676,4 +703,15 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+// maskToken 只用于日志展示，避免泄漏 MCP_TOKEN。
+func maskToken(s string) string {
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 4 {
+		return "****"
+	}
+	return s[:2] + "****" + s[len(s)-2:]
 }
