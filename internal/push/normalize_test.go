@@ -15,6 +15,7 @@ func TestParseNative(t *testing.T) {
 		{"text", `{"content":"hello"}`, KindText, false},
 		{"markdown", `{"markdown":{"content":"## hi"}}`, KindMarkdown, false},
 		{"card", `{"card":{"type":"tuwen","content":{"title":"t","description":"d","url":"https://e.com","pic_url":"https://e.com/a.png"}}}`, KindCard, false},
+		{"card without type", `{"card":{"content":{"title":"t","description":"d","url":"https://e.com","pic_url":"https://e.com/a.png"}}}`, KindCard, false},
 		{"infer md over content", `{"msg_type":2,"markdown":{"content":"x"}}`, KindMarkdown, false},
 		{"empty", `{}`, 0, true},
 		{"conflict", `{"content":"a","markdown":{"content":"b"}}`, 0, true},
@@ -85,9 +86,15 @@ func TestFlattenTable(t *testing.T) {
 }
 
 func TestParseNativeCardValidation(t *testing.T) {
-	ok := `{"card":{"type":"tuwen","content":{"title":"标题","description":"描述","url":"https://e.com","pic_url":"https://e.com/a.png"}}}`
-	if _, err := ParseNative([]byte(ok)); err != nil {
-		t.Fatalf("合法卡片应通过: %v", err)
+	ok := []string{
+		`{"card":{"type":"tuwen","content":{"title":"标题","description":"描述","url":"https://e.com","pic_url":"https://e.com/a.png"}}}`,
+		// type 可省略，默认 tuwen
+		`{"card":{"content":{"title":"标题","description":"描述","url":"https://e.com","pic_url":"https://e.com/a.png"}}}`,
+	}
+	for i, b := range ok {
+		if _, err := ParseNative([]byte(b)); err != nil {
+			t.Fatalf("第 %d 个合法卡片应通过: %v", i+1, err)
+		}
 	}
 
 	bad := []string{

@@ -185,7 +185,7 @@ func TestPageArg(t *testing.T) {
 func TestGuideText(t *testing.T) {
 	h, _ := newTestHandler(t)
 	res := h.exec(context.Background(), nil, "/guide", nil)
-	for _, want := range []string{"推送地址", "msg_type", "json"} {
+	for _, want := range []string{"推送地址", "markdown", "json"} {
 		if !strings.Contains(res.text, want) {
 			t.Errorf("使用说明缺少 %q", want)
 		}

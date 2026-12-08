@@ -1098,17 +1098,32 @@ POST <推送地址>，Content-Type: application/json
 
 文本：
 ` + "```json" + `
-{"content": "构建成功"}
+{
+  "content": "构建成功"
+}
 ` + "```" + `
 
 Markdown：
 ` + "```json" + `
-{"msg_type": 2, "markdown": {"content": "## 构建成功\n- 分支 main"}}
+{
+  "markdown": {
+    "content": "## 构建成功\n- 分支 main"
+  }
+}
 ` + "```" + `
 
 图文卡片：
 ` + "```json" + `
-{"msg_type": 8, "card": {"type": "tuwen", "content": {"title": "标题", "description": "描述", "url": "https://example.com", "pic_url": "https://example.com/a.png"}}}
+{
+  "card": {
+    "content": {
+      "title": "标题",
+      "description": "描述",
+      "url": "https://example.com",
+      "pic_url": "https://example.com/a.png"
+    }
+  }
+}
 ` + "```" + `
 
 **查看结果**

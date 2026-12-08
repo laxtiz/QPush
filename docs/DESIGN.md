@@ -330,7 +330,7 @@ CREATE INDEX IF NOT EXISTS idx_tokens_target  ON push_tokens(target_id);
   "msg_type": 2,                                   // 可选：0 | 2 | 8；省略则自动推断
   "content": "纯文本内容",                          // msg_type=0
   "markdown": { "content": "## 标题\n正文" },       // msg_type=2
-  "card": { "type": "tuwen", "content": { ... } }  // msg_type=8（v0 未实现，返回 501）
+  "card": { "type": "tuwen", "content": { ... } }  // msg_type=8；type 可省略（默认 tuwen）
 }
 ```
 
