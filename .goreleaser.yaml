@@ -1,0 +1,55 @@
+version: 2
+
+project_name: qpush
+
+builds:
+  - id: qpush
+    main: ./cmd/qpush
+    binary: qpush
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X qpush/internal/buildinfo.Version={{ .Version }}
+      - -X qpush/internal/buildinfo.Commit={{ .Commit }}
+      - -X qpush/internal/buildinfo.Date={{ .Date }}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+archives:
+  # 带文档的压缩包（推荐用于手工部署）
+  - id: archives
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - .env.example
+
+  # 裸二进制，供 install.sh 与 latest/download 直接下载
+  - id: binaries
+    formats: [binary]
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github
+
+release:
+  draft: false
+  prerelease: auto

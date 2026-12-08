@@ -9,38 +9,67 @@
 - 主动推送权限**自动预检 + 熔断**，`/doctor` 可恢复
 - **全交互式 UI**：群内按钮回调、单聊菜单、群指令面板、入群欢迎菜单
 - **内置 MCP**：全局管理 `/mcp` + 每个推送地址独立 `/h/<token>/mcp`，Agent 接入即用
+- **单二进制部署**：无 CGO、无外部依赖；首次启动自动建库并安装菜单/面板
 
-## 快速开始
+## 生产部署（下载二进制）
 
 ```bash
-cp .env.example .env      # 填入 APP_ID / APP_SECRET
-mise run migrate          # 初始化数据库
-mise exec -- ./bin/qpush setup   # 安装单聊菜单与群聊指令面板（幂等）
-mise run serve            # 启动（默认 WebSocket 事件源）
+curl -fsSL https://raw.githubusercontent.com/laxtiz/QPush/main/install.sh | sh
+# 默认安装到 ~/.local/bin；root 用户安装到 /usr/local/bin
+# 也可手动下载 Release 中的 qpush_linux_amd64 等裸二进制
+
+qpush version
 ```
+
+配置**只来自环境变量**。二进制不会自动读取 `.env`：
+
+```bash
+export APP_ID=...
+export APP_SECRET=...
+export EVENT_MODE=websocket        # 或 webhook
+export HTTP_ADDR=:8080
+export DB_PATH=./data/qpush.db
+export PUBLIC_BASE_URL=https://push.example.com
+# 可选：关闭首次启动自动安装菜单/面板
+# export AUTO_SETUP=false
+# 可选：管理型 MCP
+export MCP_TOKEN="$(openssl rand -hex 24)"
+
+qpush check      # 校验环境变量、数据库与 QQ 鉴权
+qpush serve
+```
+
+首次启动会自动完成：
+
+1. 创建数据库目录并执行内嵌迁移（不需要 `qpush migrate`）
+2. 安装单聊菜单与群指令面板（`AUTO_SETUP=false` 可关闭）
+3. 做一次 QQ 机器人身份自检
+
+长期部署建议用 systemd `EnvironmentFile` 或容器环境变量，见
+[`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
 让机器人收到一条消息（私聊或群内 @），即可自动采集 `openid`：
 
 ```bash
-mise exec -- ./bin/qpush targets list
+qpush targets list
 ```
 
 为目标生成推送 token：
 
 ```bash
-mise exec -- ./bin/qpush token add --openid <openid> --type group --name alert
-# 输出: http://<host>/h/<token>
+qpush token add --openid <openid> --type group --name alert
+# 输出: https://<host>/h/<token>
 ```
 
 推送一条消息：
 
 ```bash
-curl -X POST http://127.0.0.1:9607/h/<token> \
+curl -X POST http://127.0.0.1:8080/h/<token> \
   -H 'Content-Type: application/json' \
   -d '{"msg_type":2,"markdown":{"content":"## 构建成功\n- 分支: main"}}'
 # {"ok":true,"req_id":"...","status":"queued"}
 
-curl "http://127.0.0.1:9607/status/<req_id>?token=<token>"
+curl "http://127.0.0.1:8080/status/<req_id>?token=<token>"
 ```
 
 ## MCP 接入
@@ -55,7 +84,7 @@ QPush 内置两个 MCP 端点（Streamable HTTP，无需额外进程）：
 - 支持 MCP `2026-07-28`（现代）与 `2025-11-25` / `2025-06-18` / `2025-03-26`（旧版 initialize 握手）。
 - 只提供 `tools`：发送、查询投递、地址管理；不提供 SSE 长连接、resources、prompts。
 - **用法全部注入在 `initialize` / `server/discover` 的 `instructions` 与每个 tool 的 schema 中**，Agent 接入即可用，不需要额外文档。
-- 管理型 MCP 默认关闭：`.env` 设置 `MCP_TOKEN`（≥16 字符）并重启后启用。
+- 管理型 MCP 默认关闭：设置环境变量 `MCP_TOKEN`（≥16 字符）并重启后启用。
 
 通用客户端配置（`url` + 请求头；具体字段名按客户端文档调整）：
 
@@ -81,32 +110,40 @@ QPush 内置两个 MCP 端点（Streamable HTTP，无需额外进程）：
 
 | 命令 | 说明 |
 |---|---|
+| `qpush serve` | 启动服务（自动迁移 + 自动安装菜单/面板） |
+| `qpush check [--offline] [--json]` | 部署自检（配置 / 数据库 / QQ 鉴权） |
+| `qpush version [--json]` | 版本、commit、构建时间与平台 |
 | `qpush auth` | 验证凭证并显示机器人身份 |
 | `qpush inspect --user/--group <openid>` | 查询主动推送开关与接收模式 |
 | `qpush send --to user:xxx --text ...` | 绕过队列直接发送（调试用） |
-| `qpush migrate` | 初始化数据库 |
+| `qpush migrate` | 手动初始化数据库（通常不需要） |
 | `qpush token add/list/revoke` | 管理推送 token |
 | `qpush targets list` | 查看已采集目标与权限状态 |
 | `qpush deliveries list/show` | 查询投递记录（含失败与跳过） |
-| `qpush setup [--dry-run]` | 安装单聊自定义菜单与群聊指令面板（幂等） |
-| `qpush serve` | 启动服务 |
+| `qpush setup [--dry-run]` | 手动重装单聊菜单与群聊指令面板（幂等） |
 
 ## 文档
 
-- [`docs/DEPLOY.md`](docs/DEPLOY.md) —— 部署指南（两种接入方式、公网暴露、进程守护、故障处置）
+- [`docs/DEPLOY.md`](docs/DEPLOY.md) —— 部署指南（二进制、systemd、Docker/PaaS、两种事件接入）
 - [`docs/DESIGN.md`](docs/DESIGN.md) —— 架构、接口、状态机与决策记录
 - [`docs/VERIFIED.md`](docs/VERIFIED.md) —— 实机校验清单（文档与实现的差异都在这里）
 - [`docs/EVENTS.md`](docs/EVENTS.md) —— 实测事件载荷结构参考（已脱敏）
 
 ## 开发环境
 
-使用 [mise](https://mise.jdx.dev/) 管理 Go 版本与环境变量：
+使用 [mise](https://mise.jdx.dev/) 管理 Go 版本、开发工具与环境变量：
 
 ```bash
-mise install        # 安装 go 1.27
-mise run doctor     # 环境自检
+mise install                 # 安装 go 1.27 / goreleaser
+cp .env.example .env         # 仅开发环境：mise 会加载 .env
 mise run build
+mise run serve               # 首次启动自动迁移 + 安装菜单/面板
 mise run fmt / vet / test
+mise run release-snapshot    # 本地跨平台构建快照
 ```
 
-`.env` 由 `mise.toml` 的 `_.file` 自动加载，无需手动 `source`。
+开发环境中 `.env` 由 `mise.toml` 的 `_.file` 自动加载；生产二进制不读取它。
+
+## 许可证
+
+MIT，见 [`LICENSE`](LICENSE)。

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"qpush/internal/buildinfo"
 	"qpush/internal/config"
 	"qpush/internal/event"
 	"qpush/internal/handler"
@@ -54,10 +55,12 @@ func main() {
 		err = runSetup(args)
 	case "serve":
 		err = runServe()
+	case "check":
+		err = runCheck(args)
 	case "help", "-h", "--help":
 		usage()
 	case "version", "-v", "--version":
-		fmt.Println("qpush dev")
+		err = runVersion(args)
 	default:
 		fmt.Fprintf(os.Stderr, "未知子命令: %s\n\n", cmd)
 		usage()
@@ -87,6 +90,8 @@ func usage() {
   qpush deliveries list [--n 20]           查看最近投递
   qpush deliveries show <req_id>           查看单条投递
   qpush setup [--dry-run]                  安装单聊菜单与群聊指令面板
+  qpush check [--offline] [--json]         部署自检（配置 / 数据库 / QQ 鉴权）
+  qpush version [--json]                   显示版本、commit、构建时间与平台
   qpush serve                              启动 HTTP 服务
 
 MCP（供 Agent 调用）:
@@ -492,7 +497,7 @@ func runServe() error {
 		return err
 	}
 	log := logx.New(cfg.LogLevel, cfg.LogFormat)
-	log.Info("qpush 启动", "config", cfg.Redacted())
+	log.Info("qpush 启动", "version", buildinfo.Version, "config", cfg.Redacted())
 
 	st, err := openStore(cfg)
 	if err != nil {
@@ -577,7 +582,7 @@ func runServe() error {
 		AdminToken:     cfg.MCPToken,
 		AllowedOrigins: cfg.MCPAllowedOrigins,
 		BaseURL:        cfg.PublicBaseURL,
-		Version:        "dev",
+		Version:        buildinfo.Version,
 	})
 	mcpSrv.Register(mux)
 	if mcpSrv.AdminEnabled() {
@@ -609,6 +614,17 @@ func runServe() error {
 			errCh <- err
 		}
 	}()
+
+	// 首次启动/版本变化时自动安装菜单与面板；不阻塞监听，失败下次重试。
+	if cfg.AutoSetup {
+		go func() {
+			if err := autoSetupIfNeeded(ctx, st, client, log, setupVersion); err != nil {
+				log.Warn("自动初始化失败，将在下次启动重试", "err", err)
+			}
+		}()
+	} else {
+		log.Info("自动初始化已关闭", "env", "AUTO_SETUP=false")
+	}
 
 	select {
 	case err := <-errCh:

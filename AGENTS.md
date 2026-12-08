@@ -10,9 +10,10 @@
 ## 工具链
 
 - Go 由 mise 管理：shim 已在 PATH，`go` 可直接用，版本锁在 `mise.toml`。
-- **但 `.env` 只有经 mise 才注入**。直接运行 `./bin/qpush ...` 会报「APP_ID 未设置」；读配置的命令必须用 `mise exec -- ./bin/qpush ...` 或 `mise run`。
-- 不要 `source .env`，也不要在 shell 里 `export` 这些变量。
-- 常用：`mise run migrate | serve | build | fmt | vet | test | doctor`。
+- **开发环境 `.env` 只有经 mise 才注入**。直接运行 `./bin/qpush ...` 会报「APP_ID 未设置」；开发时读配置的命令用 `mise exec -- ./bin/qpush ...` 或 `mise run`。
+- **生产二进制不读取 `.env`**：只认环境变量（systemd `EnvironmentFile`、容器/PaaS 环境变量）。生产文档中不要出现 `mise exec`。
+- 不要 `source .env`，也不要在开发 shell 里 `export` 这些变量。
+- 常用：`mise run migrate | serve | build | fmt | vet | test | doctor`；发布用 `mise run release-snapshot`。
 
 ```bash
 mise exec -- go test ./internal/handler -run TestBindConfirmFlow -v   # 单个测试
@@ -72,10 +73,11 @@ mise run build                                                        # → bin/
 | `docs/EVENTS.md` | 真实事件载荷参考 | 采集到新事件类型时补样本，**必须脱敏**（openid→`USER_OPENID_A` 等） |
 | `docs/DESIGN.md` | 架构、接口、状态机、35+ 条决策（D1…） | 改设计/接口/状态机时同步，新增决策加编号 |
 | `docs/DEPLOY.md` | 部署与故障处置 | 改部署方式、端口、模式选择时更新 |
+| `.goreleaser.yaml` / `.github/workflows` / `install.sh` | 构建、发布与安装 | 改平台、产物命名、安装方式时同步 |
 
 ## 部署侧注意
 
-- 队列/状态以 SQLite 为准，重启会从 `deliveries` 恢复 `queued/sending`；迁移是幂等 `CREATE IF NOT EXISTS`。
-- `qpush setup` 幂等（靠 `remark=qpush-default` 识别面板），**改菜单/面板定义后必须重跑**。
+- `serve` 启动时自动迁移；`AUTO_SETUP=true`（默认）时按 `settings.setup_version` 自动安装菜单/面板，失败下次启动重试。
+- `qpush setup` 幂等（靠 `remark=qpush-default` 识别面板）；**改菜单/面板定义后必须递增 `setupVersion`**（serve 会自动重装一次），或手动重跑 `qpush setup`。
 - 默认 `INTENTS = 1<<25 | 1<<26`（群/单聊 + 互动）。若机器人没有互动权限，WS 会因无效 intent 断连 → 用 `INTENTS=33554432` 回退。
 - 平台回调端口只接受 **80/443/8080/8443**；`EVENT_MODE=webhook` 需要公网 HTTPS。

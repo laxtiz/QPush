@@ -29,6 +29,7 @@ type Config struct {
 	DeliveryTTL    time.Duration
 	CommandMention bool
 	Intents        uint32
+	AutoSetup      bool
 
 	// MCPToken 是管理型 MCP（POST /mcp）的 Bearer 凭证；为空表示关闭该端点。
 	// 单地址 MCP（/h/{token}/mcp）不需要它，凭证就是推送 token 本身。
@@ -52,6 +53,7 @@ func Load() (*Config, error) {
 		DeliveryTTL:    durationDefault(os.Getenv("DELIVERY_TTL"), 30*24*time.Hour),
 		CommandMention: boolDefault(os.Getenv("COMMAND_REPLY_MENTION"), true),
 		Intents:        intentsDefault(os.Getenv("INTENTS")),
+		AutoSetup:      boolDefault(os.Getenv("AUTO_SETUP"), true),
 
 		MCPToken:          strings.TrimSpace(os.Getenv("MCP_TOKEN")),
 		MCPAllowedOrigins: splitList(os.Getenv("MCP_ALLOWED_ORIGINS")),
@@ -102,6 +104,7 @@ func (c *Config) Redacted() map[string]any {
 		"delivery_ttl":    c.DeliveryTTL.String(),
 		"cmd_mention":     c.CommandMention,
 		"intents":         c.Intents,
+		"auto_setup":      c.AutoSetup,
 		"mcp_token":       maskSecret(c.MCPToken),
 		"mcp_origins":     c.MCPAllowedOrigins,
 	}

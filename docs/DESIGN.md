@@ -28,7 +28,7 @@ QQ 侧的消息能力依赖 [QQ 机器人开放平台 v2](https://bot.q.qq.com/w
 1. **最小化**：v0 只做能跑通链路的必要能力，宁可留空模块也不提前抽象。
 2. **一条发送链路**：命令响应与外部推送共用同一个 Sender 实现。
 3. **来源无关的事件总线**：Webhook 与 WebSocket 只是两个事件来源，进入总线后行为完全一致。
-4. **单二进制部署**：Go + 纯 Go SQLite 驱动（无 CGO），配一个 `.env` 即可运行。
+4. **单二进制部署**：Go + 纯 Go SQLite 驱动（无 CGO），设置环境变量即可运行；首次启动自动建库、装菜单。
 
 ---
 
@@ -96,9 +96,13 @@ QQ 侧的消息能力依赖 [QQ 机器人开放平台 v2](https://bot.q.qq.com/w
 ```
 qpush/
 ├── cmd/qpush/
-│   ├── main.go                 # 子命令：auth/inspect/send/migrate/token/targets/deliveries/serve
+│   ├── main.go                 # 子命令：auth/inspect/send/migrate/token/targets/deliveries/setup/serve/check/version
+│   ├── check.go                # 部署自检
+│   ├── version.go              # 构建信息
+│   ├── setup.go                # 菜单/面板安装 + 自动初始化
 │   └── flags.go                # flag 辅助
 ├── internal/
+│   ├── buildinfo/buildinfo.go  # 版本/commit/日期（-ldflags 注入）
 │   ├── config/config.go        # 环境变量配置
 │   ├── logx/logger.go          # slog 初始化、ReqID 生成
 │   ├── store/
@@ -106,6 +110,7 @@ qpush/
 │   │   ├── targets.go          # targets CRUD
 │   │   ├── tokens.go           # push_tokens CRUD
 │   │   ├── deliveries.go       # 投递留档（含失败与跳过）
+│   │   ├── settings.go         # 运行时设置（setup_version）
 │   │   └── errors.go           # ErrNotFound
 │   ├── qq/
 │   │   ├── auth.go             # access_token 缓存与刷新
@@ -138,7 +143,9 @@ qpush/
 │       └── instructions.go     # 注入给 Agent 的使用说明
 ├── migrations/
 │   ├── migrations.go           # go:embed
-│   └── 0001_init.sql
+│   ├── 0001_init.sql
+│   ├── 0002_recalls.sql
+│   └── 0003_settings.sql
 ├── docs/
 │   ├── DESIGN.md               # 本文档
 │   ├── VERIFIED.md             # 实机校验清单
@@ -166,7 +173,7 @@ qq → config
 
 ## 5. 配置
 
-全部来自环境变量（或 `.env` 文件），启动时校验。
+全部来自环境变量；开发环境由 mise 从 `.env` 注入，**生产二进制不读取任何配置文件**。启动时校验。
 
 | 变量 | 必填 | 默认 | 说明 |
 |---|---|---|---|
@@ -179,6 +186,7 @@ qq → config
 | `PUSH_PRECHECK` | | `true` | 是否在主动推送前查询权限接口 |
 | `PUSH_PRECHECK_TTL` | | `60s` | 权限缓存时长；`0` 表示每次推送都查询 |
 | `COMMAND_REPLY_MENTION` | | `true` | 群内命令回复是否 @ 发送者（`<qqbot-at-user>`，仅 Markdown 支持） |
+| `AUTO_SETUP` | | `true` | `serve` 首次启动/版本变化时自动安装菜单与群指令面板 |
 | `INTENTS` | | `100663296` | WS 事件订阅位；默认 `1<<25 \| 1<<26`（群/单聊 + 互动）。可填十进制或 `0x` |
 | `MCP_TOKEN` | | 空 | 管理型 MCP（`POST /mcp`）的 Bearer 凭证；**留空则关闭**，至少 16 字符 |
 | `MCP_ALLOWED_ORIGINS` | | 空 | 额外允许的浏览器 `Origin`（逗号分隔）；同源始终允许 |
@@ -256,6 +264,13 @@ CREATE TABLE IF NOT EXISTS deliveries (
 CREATE INDEX IF NOT EXISTS idx_deliveries_created ON deliveries(created_at);
 CREATE INDEX IF NOT EXISTS idx_deliveries_status  ON deliveries(status);
 CREATE INDEX IF NOT EXISTS idx_deliveries_target  ON deliveries(target_id);
+
+-- 运行时设置（如自动初始化版本标记）
+CREATE TABLE IF NOT EXISTS settings (
+    key        TEXT    PRIMARY KEY,
+    value      TEXT    NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 
 CREATE INDEX IF NOT EXISTS idx_dedup_seen     ON event_dedup(seen_at);
 CREATE INDEX IF NOT EXISTS idx_tokens_target  ON push_tokens(target_id);
@@ -1023,21 +1038,21 @@ POST /h/{token}[/format]
 ### 13.2 方式
 
 ```bash
-# 1. 准备配置
-cp .env.example .env
-vim .env
+# 1. 准备环境变量（生产不读 .env；systemd 用 EnvironmentFile）
+export APP_ID=...
+export APP_SECRET=...
+export EVENT_MODE=websocket
+export DB_PATH=./data/qpush.db
+export PUBLIC_BASE_URL=https://push.example.com
 
-# 2. 校验凭证（可选，serve 启动时也会自动校验）
-./qpush auth
+# 2. 部署自检（可选）
+./qpush check
 
-# 3. 初始化数据库
-./qpush migrate
-
-# 4. 生成推送 token
-./qpush token add --openid <group_openid> --type group --name alert
-
-# 5. 运行
+# 3. 运行（自动建库、迁移、安装菜单/面板）
 ./qpush serve
+
+# 可选：生成推送 token
+./qpush token add --openid <group_openid> --type group --name alert
 ```
 
 ### 13.3 模式切换
@@ -1127,6 +1142,9 @@ vim .env
 | D45 | 创建/撤销类 MCP 工具强制 `confirm` 两阶段 | 与 `/addr` 的二次确认一致；MCP 客户端通常不会替模型点确认，必须由工具自身保证无副作用预览 |
 | D46 | 目标名称以 OpenAPI 为准，首次采集异步拉取、`/doctor` 刷新 | 群事件本身没有群名；`groups/.../info` 有 30 QPM 与 `11253` 限制，不能每条消息都查；事件昵称只作新目标兜底 |
 | D47 | `get_address` 与 `list_tokens` 共用同一个 address 结构 | 两个工具面向同一实体，字段必须一致：`id/name/token_hint/status/created_at/revoked_at/target` |
+| D48 | 生产配置只读环境变量，不自动加载 `.env` | 避免隐式搜索路径与权限问题；systemd `EnvironmentFile`、容器/PaaS 环境变量是标准做法 |
+| D49 | `serve` 自动迁移 + 按 `setupVersion` 自动安装菜单/面板 | PaaS/容器环境无法手工执行 `migrate`/`setup`；用 `settings.setup_version` 保证只装一次、失败重试 |
+| D50 | 发布走 GoReleaser + GitHub Actions，产物含裸二进制 | 单二进制分发是核心卖点；裸二进制支持 `latest/download` 与 install.sh，归档供手工部署 |
 
 ---
 
@@ -1171,6 +1189,7 @@ vim .env
 | P5 | Webhook 事件源（Ed25519 验签 + `op=12/13`） | ✅ 完成（真实回调经 Cloudflare Tunnel 验证通过） |
 | P6 | 频控精确化、错误报告冷却、观测面板 | ⏳ 部分完成（最小间隔限速已实现） |
 | P7 | MCP 服务：全局 `/mcp` + 每地址 `/h/<token>/mcp`，双时代协议 | ✅ 完成 |
+| P8 | 发布工程：env-only 配置、`serve` 自动初始化、`version`/`check`、GoReleaser + install.sh | ✅ 完成 |
 
 ### 18.1 P2 验收记录（2026-12-08）
 

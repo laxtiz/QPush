@@ -3,6 +3,7 @@
 
 [tools]
 go = "1.27"
+goreleaser = "2"
 
 [env]
 # 从 .env（dotenv 格式）加载变量，无需在 shell 中手动 source
@@ -15,6 +16,10 @@ run = "go run ./cmd/qpush serve"
 [tasks.build]
 description = "编译二进制到 bin/qpush"
 run = "go build -o bin/qpush ./cmd/qpush"
+
+[tasks.release-snapshot]
+description = "本地构建跨平台发布快照（不发布）"
+run = "goreleaser release --snapshot --clean"
 
 [tasks.migrate]
 description = "初始化 / 迁移数据库"

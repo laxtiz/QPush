@@ -37,6 +37,17 @@ func TestMenuItemsConstraints(t *testing.T) {
 	}
 }
 
+func TestSetupUpToDate(t *testing.T) {
+	if !setupUpToDate("1", 1) {
+		t.Fatal("相同版本应视为已初始化")
+	}
+	for _, stored := range []string{"", "0", "2", "bad"} {
+		if setupUpToDate(stored, 1) {
+			t.Fatalf("标记 %q 不应视为最新", stored)
+		}
+	}
+}
+
 func TestPanelItemsConstraints(t *testing.T) {
 	items := defaultPanelItems()
 	if len(items) > 20 {
