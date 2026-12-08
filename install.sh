@@ -66,9 +66,9 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 
 fetch() {
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL "$1" -o "$2"
+		curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 15 "$1" -o "$2"
 	elif command -v wget >/dev/null 2>&1; then
-		wget -q "$1" -O "$2"
+		wget -q --tries=5 --timeout=30 "$1" -O "$2"
 	else
 		echo "需要 curl 或 wget" >&2
 		exit 1
