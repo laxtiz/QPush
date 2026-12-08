@@ -46,6 +46,7 @@ func RegisterWelcome(r *event.Router, h *CommandHandler, log *slog.Logger) {
 		}
 		text := "👋 **QPush 已加入本群**\n\n" +
 			"- 点下方按钮即可使用，无需输入命令\n" +
+			"- 文本命令需 @机器人，例如 `@云笺 /help`\n" +
 			"- 群主/管理员可发送 `/addr create <别名>` 获取推送地址\n" +
 			"- 外部推送需要群内开启「机器人主动在群聊内发言」"
 		h.replyEvent(ctx, target, text, ev.ID, h.buildKeyboard(ctx, target, "/help", nil))

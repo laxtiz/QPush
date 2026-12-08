@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -152,6 +153,9 @@ func (h *CommandHandler) exec(ctx context.Context, t *store.Target, cmd string, 
 	case "/msg":
 		return textReply(h.execMsg(ctx, t, args))
 
+	case "/guide":
+		return textReply(guideText)
+
 	case "/test":
 		return textReply(h.cmdTest(ctx, t))
 
@@ -174,13 +178,13 @@ func (h *CommandHandler) execAddr(ctx context.Context, t *store.Target, args []s
 	}
 	switch sub {
 	case "list":
-		return textReply(h.cmdAddrList(ctx, t))
+		return textReply(h.cmdAddrList(ctx, t, pageArg(args)))
 	case "create":
 		return h.cmdAddrCreate(ctx, t, args)
 	case "revoke":
 		return textReply(h.cmdAddrRevoke(ctx, t, args))
 	default:
-		return textReply("用法：/addr [list] | /addr create [别名] | /addr revoke <别名>")
+		return textReply("用法：/addr [list [页码]] | /addr create [别名] | /addr revoke <别名>")
 	}
 }
 
@@ -192,11 +196,11 @@ func (h *CommandHandler) execMsg(ctx context.Context, t *store.Target, args []st
 	}
 	switch sub {
 	case "list":
-		return h.cmdMsgList(ctx, t)
+		return h.cmdMsgList(ctx, t, pageArg(args))
 	case "show":
 		return h.cmdMsgShow(ctx, t, args)
 	default:
-		return "用法：/msg [list] | /msg show <req_id>"
+		return "用法：/msg [list [页码]] | /msg show <req_id>"
 	}
 }
 
@@ -260,17 +264,28 @@ func (h *CommandHandler) scheduleRecall(ctx context.Context, t *store.Target, me
 	}
 }
 
-func (h *CommandHandler) cmdAddrList(ctx context.Context, t *store.Target) string {
-	items, err := h.store.ListTokensByTarget(ctx, t.ID)
+func (h *CommandHandler) cmdAddrList(ctx context.Context, t *store.Target, page int) string {
+	items, err := h.store.ListTokensByTargetPage(ctx, t.ID, pageSize+1, (page-1)*pageSize)
 	if err != nil {
 		return "查询失败，请稍后再试"
 	}
 	if len(items) == 0 {
+		if page > 1 {
+			return fmt.Sprintf("第 %d 页没有推送地址，发送 /addr list 返回第一页", page)
+		}
 		return "当前通道还没有推送地址，发送 /addr create <别名> 创建"
+	}
+	hasNext := len(items) > pageSize
+	if hasNext {
+		items = items[:pageSize]
 	}
 
 	var b strings.Builder
-	b.WriteString("## 当前通道的推送地址\n\n")
+	if page > 1 || hasNext {
+		fmt.Fprintf(&b, "## 当前通道的推送地址（第 %d 页）\n\n", page)
+	} else {
+		b.WriteString("## 当前通道的推送地址\n\n")
+	}
 	b.WriteString("| 别名 | 前缀 | 创建 |\n| --- | --- | --- |\n")
 	for _, it := range items {
 		fmt.Fprintf(&b, "| %s | %s… | %s |\n",
@@ -465,16 +480,28 @@ func (h *CommandHandler) cmdStats(ctx context.Context, t *store.Target) string {
 	return b.String()
 }
 
-func (h *CommandHandler) cmdMsgList(ctx context.Context, t *store.Target) string {
-	items, err := h.store.RecentDeliveriesByTarget(ctx, t.ID, 10)
+func (h *CommandHandler) cmdMsgList(ctx context.Context, t *store.Target, page int) string {
+	items, err := h.store.RecentDeliveriesByTargetPage(ctx, t.ID, pageSize+1, (page-1)*pageSize)
 	if err != nil {
 		return "查询失败，请稍后再试"
 	}
 	if len(items) == 0 {
+		if page > 1 {
+			return fmt.Sprintf("第 %d 页没有记录，发送 /msg list 返回第一页", page)
+		}
 		return "还没有投递记录"
 	}
+	hasNext := len(items) > pageSize
+	if hasNext {
+		items = items[:pageSize]
+	}
+
 	var b strings.Builder
-	b.WriteString("## 最近投递\n\n")
+	if page > 1 || hasNext {
+		fmt.Fprintf(&b, "## 最近投递（第 %d 页）\n\n", page)
+	} else {
+		b.WriteString("## 最近投递\n\n")
+	}
 	b.WriteString("点下方按钮查看详情，按钮后缀表示状态：\n")
 	b.WriteString("✓ 成功 · ✗ 失败 · ⏭ 未开启推送\n\n")
 	b.WriteString("最近一次：")
@@ -703,12 +730,29 @@ func (h *CommandHandler) buildKeyboard(ctx context.Context, t *store.Target, cmd
 		return &qq.Permission{Type: 2}
 	}
 
-	btn := func(sensitive bool, id, label, data string) qq.Button {
+	// 样式：0 灰线框（导航）/ 1 蓝线框（普通）/ 3 白底红字（破坏性）/ 4 蓝底白字（主操作）
+	mk := func(style int, sensitive bool, id, label, data string) qq.Button {
 		return qq.Button{
 			ID:         id,
-			RenderData: qq.RenderData{Label: label, VisitedLabel: label, Style: 1},
+			RenderData: qq.RenderData{Label: label, VisitedLabel: label, Style: style},
 			Action:     qq.ButtonAction{Type: 1, Data: data, Permission: perm(sensitive)},
 		}
+	}
+	btn := func(sensitive bool, id, label, data string) qq.Button { return mk(1, sensitive, id, label, data) }
+	nav := func(id, label, data string) qq.Button { return mk(0, false, id, label, data) }
+	primary := func(sensitive bool, id, label, data string) qq.Button { return mk(4, sensitive, id, label, data) }
+	danger := func(sensitive bool, id, label, data string) qq.Button { return mk(3, sensitive, id, label, data) }
+
+	// createBtn 预生成别名并放进原生二次确认弹窗；执行时若别名已被占用会返回提示。
+	createBtn := func(id, label string) qq.Button {
+		name := h.autoTokenName(ctx, t)
+		b := primary(true, id, label, "/addr create "+name+" --yes")
+		b.Action.Modal = &qq.Modal{
+			Content:     "创建推送地址 " + name + "？消息 1 分钟后撤回",
+			ConfirmText: "创建",
+			CancelText:  "取消",
+		}
+		return b
 	}
 
 	row := func(bs ...qq.Button) qq.KeyboardRow {
@@ -720,123 +764,146 @@ func (h *CommandHandler) buildKeyboard(ctx context.Context, t *store.Target, cmd
 	switch cmd {
 	case "/help":
 		rows = append(rows,
-			row(btn(true, "b_bind", "创建推送地址", "/addr create"), btn(true, "b_list", "推送地址列表", "/addr list")),
-			row(btn(false, "b_doctor", "通道自检", "/doctor"), btn(false, "b_stats", "今日统计", "/stats")),
-			row(btn(false, "b_push", "最近投递", "/msg list")),
+			row(createBtn("b_create", "创建推送地址"), btn(true, "b_list", "推送地址列表", "/addr list")),
+			row(btn(false, "b_msg", "最近投递", "/msg list"), btn(false, "b_stats", "今日统计", "/stats")),
+			row(btn(false, "b_doctor", "通道自检", "/doctor"), btn(false, "b_guide", "使用说明", "/guide")),
 		)
 
 	case "/addr":
-		sub := "list"
+		sub, subArgs := "list", args
 		if len(args) > 0 {
-			sub = args[0]
+			sub, subArgs = args[0], args[1:]
 		}
 		switch sub {
 		case "create":
-			rest, confirmed := splitYes(args[1:])
+			rest, confirmed := splitYes(subArgs)
 			if !confirmed {
 				data := "/addr create --yes"
 				if len(rest) > 0 {
 					data = "/addr create " + rest[0] + " --yes"
 				}
 				rows = append(rows, row(
-					btn(true, "b_confirm", "确认创建", data),
-					btn(false, "b_cancel", "取消", "/help"),
+					primary(true, "b_confirm", "确认创建", data),
+					nav("b_cancel", "取消", "/help"),
 				))
 				break
 			}
 			rows = append(rows,
-				row(btn(true, "b_list", "推送地址列表", "/addr list"), btn(false, "b_push", "最近投递", "/msg list")),
-				row(btn(false, "b_help", "菜单", "/help")),
+				row(btn(true, "b_list", "推送地址列表", "/addr list"), btn(false, "b_msg", "最近投递", "/msg list")),
+				row(nav("b_help", "菜单", "/help")),
 			)
 
 		case "revoke":
-			rest, confirmed := splitYes(args[1:])
+			rest, confirmed := splitYes(subArgs)
 			if !confirmed {
 				if len(rest) > 0 {
 					rows = append(rows, row(
-						btn(true, "b_confirm", "确认撤销", "/addr revoke "+rest[0]+" --yes"),
-						btn(false, "b_cancel", "取消", "/addr list"),
+						danger(true, "b_confirm", "确认撤销", "/addr revoke "+rest[0]+" --yes"),
+						nav("b_cancel", "取消", "/addr list"),
 					))
 				}
 				break
 			}
 			rows = append(rows,
-				row(btn(false, "b_list", "返回列表", "/addr list"), btn(false, "b_help", "菜单", "/help")),
+				row(btn(false, "b_list", "返回列表", "/addr list"), nav("b_help", "菜单", "/help")),
 			)
 
 		default: // list
-			if tokens, err := h.store.ListTokensByTarget(ctx, t.ID); err == nil && len(tokens) > 0 {
-				var buttons []qq.Button
-				for i, tk := range tokens {
-					if i >= 4 {
-						break
-					}
-					label := truncateLabel(orDefault(tk.Name, "未命名"), 8)
-					buttons = append(buttons, btn(true, "u_"+label, label+" ✕", "/addr revoke "+tk.Name))
-					if len(buttons) == 2 {
-						rows = append(rows, qq.KeyboardRow{Buttons: buttons})
-						buttons = nil
-					}
-				}
-				if len(buttons) > 0 {
-					rows = append(rows, qq.KeyboardRow{Buttons: buttons})
-				}
+			page := pageArg(subArgs)
+			items, err := h.store.ListTokensByTargetPage(ctx, t.ID, pageSize+1, (page-1)*pageSize)
+			hasNext := err == nil && len(items) > pageSize
+			if hasNext {
+				items = items[:pageSize]
 			}
-			rows = append(rows, row(
-				btn(true, "b_bind", "新建推送地址", "/addr create"),
-				btn(false, "b_help", "菜单", "/help"),
-			))
-		}
-
-	case "/msg":
-		sub := "list"
-		if len(args) > 0 {
-			sub = args[0]
-		}
-
-		if sub == "show" {
-			refreshData := "/msg list"
-			if len(args) > 1 {
-				refreshData = "/msg show " + args[1]
-			}
-			rows = append(rows,
-				row(btn(false, "b_refresh", "刷新", refreshData), btn(false, "b_list", "返回列表", "/msg list")),
-				row(btn(false, "b_help", "菜单", "/help")),
-			)
-			break
-		}
-
-		items, err := h.store.RecentDeliveriesByTarget(ctx, t.ID, 4)
-		if err == nil && len(items) > 0 {
 			var buttons []qq.Button
-			for i, d := range items {
-				short := shortID(d.ReqID)
-				buttons = append(buttons, btn(false, "b_"+short, short+statusMark(d.Status), "/msg show "+short))
+			for i, tk := range items {
+				label := truncateLabel(orDefault(tk.Name, "未命名"), 8)
+				b := danger(true, fmt.Sprintf("u%d", i), label+" ✕", "/addr revoke "+tk.Name+" --yes")
+				b.GroupID = "addr-revoke"
+				b.Action.Modal = &qq.Modal{Content: "撤销后该地址立即失效，确认？", ConfirmText: "撤销", CancelText: "取消"}
+				buttons = append(buttons, b)
 				if len(buttons) == 2 || i == len(items)-1 {
 					rows = append(rows, qq.KeyboardRow{Buttons: buttons})
 					buttons = nil
 				}
 			}
+			navRow := []qq.Button{createBtn("b_create", "新建地址")}
+			if page > 1 {
+				navRow = append(navRow, nav("b_prev", "上一页", fmt.Sprintf("/addr list %d", page-1)))
+			}
+			if hasNext {
+				navRow = append(navRow, nav("b_next", "下一页", fmt.Sprintf("/addr list %d", page+1)))
+			}
+			navRow = append(navRow, nav("b_help", "菜单", "/help"))
+			rows = append(rows, qq.KeyboardRow{Buttons: navRow})
 		}
-		rows = append(rows, row(
-			btn(false, "b_refresh", "刷新", "/msg list"),
-			btn(false, "b_help", "菜单", "/help"),
-		))
+
+	case "/msg":
+		sub, subArgs := "list", args
+		if len(args) > 0 {
+			sub, subArgs = args[0], args[1:]
+		}
+
+		if sub == "show" {
+			rows = append(rows,
+				row(nav("b_list", "返回列表", "/msg list"), nav("b_help", "菜单", "/help")),
+			)
+			break
+		}
+
+		page := pageArg(subArgs)
+		items, err := h.store.RecentDeliveriesByTargetPage(ctx, t.ID, pageSize+1, (page-1)*pageSize)
+		hasNext := err == nil && len(items) > pageSize
+		if hasNext {
+			items = items[:pageSize]
+		}
+		var buttons []qq.Button
+		for i, d := range items {
+			short := shortID(d.ReqID)
+			buttons = append(buttons, btn(false, fmt.Sprintf("m%d", i), short+statusMark(d.Status), "/msg show "+short))
+			if len(buttons) == 2 || i == len(items)-1 {
+				rows = append(rows, qq.KeyboardRow{Buttons: buttons})
+				buttons = nil
+			}
+		}
+		navRow := []qq.Button{}
+		if page > 1 {
+			navRow = append(navRow, nav("b_prev", "上一页", fmt.Sprintf("/msg list %d", page-1)))
+		}
+		if hasNext {
+			navRow = append(navRow, nav("b_next", "下一页", fmt.Sprintf("/msg list %d", page+1)))
+		}
+		navRow = append(navRow, nav("b_help", "菜单", "/help"))
+		rows = append(rows, qq.KeyboardRow{Buttons: navRow})
 
 	case "/doctor":
-		rows = append(rows,
-			row(btn(false, "b_test", "测试主动推送", "/test")),
-			row(btn(false, "b_refresh", "刷新", cmd), btn(false, "b_help", "菜单", "/help")),
-		)
+		rows = append(rows, row(
+			primary(false, "b_test", "测试主动推送", "/test"),
+			nav("b_guide", "使用说明", "/guide"),
+			nav("b_help", "菜单", "/help"),
+		))
 
 	case "/stats":
 		rows = append(rows, row(
-			btn(false, "b_refresh", "刷新", cmd),
-			btn(false, "b_help", "菜单", "/help"),
+			btn(false, "b_msg", "最近投递", "/msg list"),
+			nav("b_help", "菜单", "/help"),
+		))
+
+	case "/test":
+		rows = append(rows, row(
+			primary(false, "b_retest", "再次测试", "/test"),
+			nav("b_doctor", "通道自检", "/doctor"),
+			nav("b_help", "菜单", "/help"),
+		))
+
+	case "/guide":
+		rows = append(rows, row(
+			createBtn("b_create", "创建推送地址"),
+			nav("b_help", "返回菜单", "/help"),
 		))
 	}
 
-	if len(rows) == 0 || len(rows) > 3 {
+	if len(rows) == 0 || len(rows) > maxKeyboardRows {
 		return nil
 	}
 	return &qq.Keyboard{Content: qq.KeyboardContent{Rows: rows}}
@@ -875,6 +942,27 @@ func splitYes(args []string) (rest []string, yes bool) {
 		rest = append(rest, a)
 	}
 	return rest, yes
+}
+
+// pageSize 是地址/投递列表每页条数（2 列 × 4 行）。
+const pageSize = 8
+
+// maxKeyboardRows 是 QQ 内联键盘的行数上限（实测 5 行 × 5 列可用）。
+const maxKeyboardRows = 5
+
+// pageArg 解析可选页码，缺省或非法时为 1。
+func pageArg(args []string) int {
+	if len(args) == 0 {
+		return 1
+	}
+	n, err := strconv.Atoi(args[0])
+	if err != nil || n < 1 {
+		return 1
+	}
+	if n > 999 {
+		return 999
+	}
+	return n
 }
 
 func atMe(d messageEvent) bool {
@@ -984,6 +1072,45 @@ func truncateRunes(s string, n int) string {
 
 const helpText = `## QPush
 
+群里：@机器人 后发送命令；私聊：直接发送。
 点下方按钮即可使用，无需输入命令。
 
-需要自定义推送别名时，直接发送 /addr create <别名>。`
+自定义推送别名：/addr create <别名>
+推送格式示例：/guide`
+
+// guideText 是用户使用说明。用字符串拼接是因为内容含 Markdown 代码围栏（反引号），
+// 不能整体放进 Go 的原始字符串。
+const guideText = `## QPush 使用说明
+
+**在群里怎么用**
+- @机器人 后发送命令，例如 @云笺 /help
+- 点按钮不需要 @
+- 只有群主 / 管理员能创建或撤销推送地址
+
+**推送地址**
+- /addr create 创建，/addr list 查看，/addr revoke <别名> 撤销
+- 含地址的消息会在 1 分钟后撤回，请及时复制
+- 撤回后无法找回，只能重新创建
+- 群聊需要开启「机器人主动在群聊内发言」才能收到推送
+
+**往地址推送消息**
+POST <推送地址>，Content-Type: application/json
+
+文本：
+` + "```json" + `
+{"content": "构建成功"}
+` + "```" + `
+
+Markdown：
+` + "```json" + `
+{"msg_type": 2, "markdown": {"content": "## 构建成功\n- 分支 main"}}
+` + "```" + `
+
+图文卡片：
+` + "```json" + `
+{"msg_type": 8, "card": {"type": "tuwen", "content": {"title": "标题", "description": "描述", "url": "https://example.com", "pic_url": "https://example.com/a.png"}}}
+` + "```" + `
+
+**查看结果**
+- /msg list 最近投递，/msg show <id> 详情
+- /doctor 检查主动推送权限`

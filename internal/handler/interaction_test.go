@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,10 +40,13 @@ func TestBuildKeyboardHelp(t *testing.T) {
 			if len([]rune(b.RenderData.Label)) > 10 {
 				t.Fatalf("按钮文案超过 10 字符: %s", b.RenderData.Label)
 			}
-			switch b.Action.Data {
-			case "/addr create":
+			switch {
+			case strings.HasPrefix(b.Action.Data, "/addr create "):
 				bindPerm = b.Action.Permission.Type
-			case "/doctor":
+				if !strings.HasSuffix(b.Action.Data, "--yes") || b.Action.Modal == nil {
+					t.Fatalf("创建按钮应带 Modal 与 --yes: %+v", b.Action)
+				}
+			case b.Action.Data == "/doctor":
 				doctorPerm = b.Action.Permission.Type
 			}
 		}
@@ -109,19 +114,19 @@ func TestBuildKeyboardDetail(t *testing.T) {
 		t.Fatal("详情页键盘不应为空")
 	}
 
-	var hasRefresh, hasBack bool
+	var hasBack, hasMenu bool
 	for _, row := range kb.Content.Rows {
 		for _, b := range row.Buttons {
-			if b.Action.Data == "/msg show abcd1234" {
-				hasRefresh = true
-			}
 			if b.Action.Data == "/msg list" {
 				hasBack = true
 			}
+			if b.Action.Data == "/help" {
+				hasMenu = true
+			}
 		}
 	}
-	if !hasRefresh || !hasBack {
-		t.Fatalf("详情页应含刷新与返回列表: refresh=%v back=%v", hasRefresh, hasBack)
+	if !hasBack || !hasMenu {
+		t.Fatalf("详情页应含返回列表与菜单: back=%v menu=%v", hasBack, hasMenu)
 	}
 	if len(kb.Content.Rows) > 3 {
 		t.Fatalf("行数过多: %d", len(kb.Content.Rows))
@@ -146,7 +151,7 @@ func TestBuildKeyboardListUnbind(t *testing.T) {
 	var found bool
 	for _, row := range kb.Content.Rows {
 		for _, b := range row.Buttons {
-			if b.Action.Data == "/addr revoke alert" {
+			if b.Action.Data == "/addr revoke alert --yes" {
 				found = true
 				if len([]rune(b.RenderData.Label)) > 10 {
 					t.Fatalf("撤销按钮文案超长: %s", b.RenderData.Label)
@@ -155,7 +160,7 @@ func TestBuildKeyboardListUnbind(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("应生成 /addr revoke alert 按钮")
+		t.Fatal("应生成 /addr revoke alert --yes 按钮")
 	}
 }
 
@@ -200,6 +205,68 @@ func TestBuildKeyboardDoctor(t *testing.T) {
 	}
 	if len(kb.Content.Rows) > 3 {
 		t.Fatalf("键盘行数过多: %d", len(kb.Content.Rows))
+	}
+}
+
+func TestBuildKeyboardAddrListPagination(t *testing.T) {
+	h, st := newTestHandler(t)
+	ctx := context.Background()
+
+	group, _ := st.EnsureTarget(ctx, store.TypeGroup, "G1", "")
+	for i := 0; i < 9; i++ {
+		raw, _ := store.NewRawToken()
+		if _, err := st.CreateToken(ctx, group.ID, fmt.Sprintf("t%d", i), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kb := h.buildKeyboard(ctx, group, "/addr", []string{"list"})
+	if kb == nil {
+		t.Fatal("键盘不应为空")
+	}
+	if len(kb.Content.Rows) > 5 {
+		t.Fatalf("超过 5 行: %d", len(kb.Content.Rows))
+	}
+
+	var revoke, next int
+	var hasModal, hasGroup, hasDanger bool
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			switch {
+			case strings.HasPrefix(b.Action.Data, "/addr revoke "):
+				revoke++
+				if !strings.HasSuffix(b.Action.Data, "--yes") {
+					t.Fatalf("撤销按钮应携带 --yes（Modal 已确认）: %s", b.Action.Data)
+				}
+				hasGroup = hasGroup || b.GroupID == "addr-revoke"
+				hasModal = hasModal || b.Action.Modal != nil
+				hasDanger = hasDanger || b.RenderData.Style == 3
+			case b.Action.Data == "/addr list 2":
+				next++
+			}
+		}
+	}
+	if revoke != 8 {
+		t.Fatalf("第一页应为 8 个地址, 得到 %d", revoke)
+	}
+	if next != 1 {
+		t.Fatal("第一页应有下一页按钮")
+	}
+	if !hasModal || !hasGroup || !hasDanger {
+		t.Fatalf("撤销按钮应带 Modal/分组/红色样式: modal=%v group=%v danger=%v", hasModal, hasGroup, hasDanger)
+	}
+
+	kb = h.buildKeyboard(ctx, group, "/addr", []string{"list", "2"})
+	revoke = 0
+	for _, row := range kb.Content.Rows {
+		for _, b := range row.Buttons {
+			if strings.HasPrefix(b.Action.Data, "/addr revoke ") {
+				revoke++
+			}
+		}
+	}
+	if revoke != 1 {
+		t.Fatalf("第二页应为 1 个地址, 得到 %d", revoke)
 	}
 }
 

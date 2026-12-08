@@ -77,6 +77,7 @@ type KeyboardRow struct {
 // Button 是内联按钮。
 type Button struct {
 	ID         string       `json:"id"`
+	GroupID    string       `json:"group_id,omitempty"` // 同组按钮点击一个后其余变灰（仅 action.type=1）
 	RenderData RenderData   `json:"render_data"`
 	Action     ButtonAction `json:"action"`
 }
@@ -90,11 +91,21 @@ type RenderData struct {
 
 // ButtonAction 描述点击行为。
 type ButtonAction struct {
-	Type       int         `json:"type"` // 0 跳转 / 1 回调 / 2 指令
-	Data       string      `json:"data"`
-	Permission *Permission `json:"permission,omitempty"`
-	Enter      bool        `json:"enter,omitempty"`
-	Reply      bool        `json:"reply,omitempty"`
+	Type          int         `json:"type"` // 0 跳转 / 1 回调 / 2 指令
+	Data          string      `json:"data"`
+	Permission    *Permission `json:"permission,omitempty"`
+	Enter         bool        `json:"enter,omitempty"`
+	Reply         bool        `json:"reply,omitempty"`
+	Modal         *Modal      `json:"modal,omitempty"`
+	UnsupportTips string      `json:"unsupport_tips,omitempty"`
+}
+
+// Modal 是点击按钮后由客户端弹出的二次确认框。
+// content 最多 40 字符且不能含 URL；confirm/cancel 文案最多 4 字符。
+type Modal struct {
+	Content     string `json:"content"`
+	ConfirmText string `json:"confirm_text,omitempty"`
+	CancelText  string `json:"cancel_text,omitempty"`
 }
 
 // Permission 控制按钮可点击范围。

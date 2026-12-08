@@ -2,8 +2,10 @@ package qq
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,6 +50,38 @@ func TestBuildRequestBodyPassiveEventID(t *testing.T) {
 	}
 	if body.EventID != "INTERACTION_CREATE:abc" || body.MsgID != "" {
 		t.Fatalf("event_id 处理不正确: %+v", body)
+	}
+}
+
+func TestBuildRequestBodyKeyboardExtras(t *testing.T) {
+	m := OutgoingMessage{
+		MsgType:  MsgTypeMarkdown,
+		Markdown: "hi",
+		Keyboard: &Keyboard{Content: KeyboardContent{Rows: []KeyboardRow{{Buttons: []Button{{
+			ID:      "b1",
+			GroupID: "g1",
+			RenderData: RenderData{
+				Label: "撤销", VisitedLabel: "撤销", Style: 3,
+			},
+			Action: ButtonAction{
+				Type: 1, Data: "/addr revoke x --yes", Permission: &Permission{Type: 2},
+				Modal: &Modal{Content: "确认撤销？", ConfirmText: "撤销", CancelText: "取消"},
+			},
+		}}}}}},
+	}
+
+	body, err := buildRequestBody(m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"group_id":"g1"`, `"style":3`, `"modal":{`, `"confirm_text":"撤销"`, `"cancel_text":"取消"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("序列化缺少 %s: %s", want, raw)
+		}
 	}
 }
 

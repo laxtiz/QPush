@@ -200,6 +200,8 @@
 | 92 | 卡片发送失败自动降级 | — | 图片地址无效 → QQ 返回 **`40034141`**（文档未收录）→ 铺平为纯文本重发成功：`fallback=true`、`attempts=2` | ✅ 降级链有效 |
 | 93 | 卡片字段本地校验 | title 1–50、desc 1–200、url/pic_url 必须 https ≤1024 | 单元测试覆盖空标题/空描述/http 链接等非法输入 | ✅ |
 | 94 | 消息撤回（单聊 / 群聊） | `DELETE /v2/users/{openid}/messages/{message_id}`、`DELETE /v2/groups/{openid}/messages/{message_id}`；发送超过 2 分钟不可撤回 | 私聊与群聊均实测成功：发送响应返回消息 ID，1 分钟后自动撤回，客户端显示「云笺撤回了一条消息」 | ✅ 含 token 的消息 1 分钟后撤回；任务落库，重启后可在时限内补撤 |
+| 95 | 内联键盘容量 | 文档：最多 5 行，每行最多 5 个按钮 | 10 行按钮 → `40034029 内联键盘行/列超限`；5×5（25 个按钮）发送成功且客户端完整渲染 | ✅ 上限为 5×5；代码 `maxKeyboardRows=5` |
+| 96 | 按钮分组 / 样式 / Modal / 指令按钮 | `group_id`、`render_data.style`、`action.modal`、`action.enter` | 私聊实机：同组按钮点击后其余变灰；style 0/1/3/4 渲染正常；Modal 二次确认正常；单聊指令按钮 `enter=true` 直接发送 | ✅ 四项全部有效 |
 | 86 | Webhook 投递互动事件 | — | 05:21 连续 3 条 `INTERACTION_CREATE`（/help、/bind、/bind 确认）全部经 webhook 到达并处理成功 | ✅ 互动事件也走 webhook |
 | 87 | 端到端延迟（平台回调 → 处理完成） | — | 三条互动分别约 510ms / 229ms / 353ms | ✅ 含调用 QQ 发消息接口的耗时 |
 | 83 | WS 与 Webhook 并存 | — | **已测**：两者可同时存在，但事件只经 webhook 投递，未出现双推 | ✅ 无重复 |

@@ -9,12 +9,33 @@ import (
 
 // ListTokensByTarget 列出某目标下未撤销的 token。
 func (s *Store) ListTokensByTarget(ctx context.Context, targetID int64) ([]PushToken, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return s.listTokensByTarget(ctx, targetID, 0, 0)
+}
+
+// ListTokensByTargetPage 分页列出某目标下未撤销的 token。
+func (s *Store) ListTokensByTargetPage(ctx context.Context, targetID int64, limit, offset int) ([]PushToken, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 8
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return s.listTokensByTarget(ctx, targetID, limit, offset)
+}
+
+func (s *Store) listTokensByTarget(ctx context.Context, targetID int64, limit, offset int) ([]PushToken, error) {
+	query := `
 		SELECT id, token_hint, target_id, name, created_at
 		FROM push_tokens
 		WHERE target_id = ? AND revoked_at IS NULL
-		ORDER BY id
-	`, targetID)
+		ORDER BY id`
+	args := []any{targetID}
+	if limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -77,13 +98,28 @@ func (s *Store) RecentDeliveriesByTarget(ctx context.Context, targetID int64, li
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
+	return s.recentDeliveriesByTarget(ctx, targetID, limit, 0)
+}
+
+// RecentDeliveriesByTargetPage 分页返回某目标的投递记录。
+func (s *Store) RecentDeliveriesByTargetPage(ctx context.Context, targetID int64, limit, offset int) ([]Delivery, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 8
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return s.recentDeliveriesByTarget(ctx, targetID, limit, offset)
+}
+
+func (s *Store) recentDeliveriesByTarget(ctx context.Context, targetID int64, limit, offset int) ([]Delivery, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, req_id, COALESCE(token_id, 0), COALESCE(target_id, 0), source_format, msg_type, status,
 		       attempts, fallback, qq_code, error, payload_bytes, created_at, finished_at
 		FROM deliveries
 		WHERE target_id = ?
-		ORDER BY id DESC LIMIT ?
-	`, targetID, limit)
+		ORDER BY id DESC LIMIT ? OFFSET ?
+	`, targetID, limit, offset)
 	if err != nil {
 		return nil, err
 	}

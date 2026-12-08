@@ -163,6 +163,35 @@ func TestAddrCreateRecallIntent(t *testing.T) {
 	}
 }
 
+func TestPageArg(t *testing.T) {
+	cases := []struct {
+		args []string
+		want int
+	}{
+		{nil, 1},
+		{[]string{"2"}, 2},
+		{[]string{"0"}, 1},
+		{[]string{"-3"}, 1},
+		{[]string{"abc"}, 1},
+		{[]string{"10000"}, 999},
+	}
+	for _, c := range cases {
+		if got := pageArg(c.args); got != c.want {
+			t.Errorf("pageArg(%v) = %d, want %d", c.args, got, c.want)
+		}
+	}
+}
+
+func TestGuideText(t *testing.T) {
+	h, _ := newTestHandler(t)
+	res := h.exec(context.Background(), nil, "/guide", nil)
+	for _, want := range []string{"推送地址", "msg_type", "json"} {
+		if !strings.Contains(res.text, want) {
+			t.Errorf("使用说明缺少 %q", want)
+		}
+	}
+}
+
 func TestTestCard(t *testing.T) {
 	me := &qq.BotInfo{
 		Username: "云笺",
