@@ -70,6 +70,42 @@ func TestFlattenCard(t *testing.T) {
 	}
 }
 
+func TestFallbacksCard(t *testing.T) {
+	m := Message{Kind: KindCard, Card: &Card{
+		Title: "标题", Description: "描述", URL: "https://e.com", PicURL: "https://e.com/a.png",
+	}}
+	chain := fallbacks(m)
+	if len(chain) != 2 {
+		t.Fatalf("卡片应降级两级（Markdown → 纯文本），得到 %d", len(chain))
+	}
+	if chain[0].Kind != KindMarkdown {
+		t.Fatalf("第一级应为 Markdown，得到 %v", chain[0].Kind)
+	}
+	for _, want := range []string{
+		"## 标题",
+		"描述",
+		"![图片#0 #0](https://e.com/a.png)",
+		"[查看详情](https://e.com)",
+	} {
+		if !strings.Contains(chain[0].Markdown, want) {
+			t.Errorf("Markdown 降级缺少 %q: %s", want, chain[0].Markdown)
+		}
+	}
+	if chain[1].Kind != KindText {
+		t.Fatalf("第二级应为纯文本，得到 %v", chain[1].Kind)
+	}
+}
+
+func TestFallbacksMarkdown(t *testing.T) {
+	chain := fallbacks(Message{Kind: KindMarkdown, Markdown: "## hi"})
+	if len(chain) != 1 || chain[0].Kind != KindText {
+		t.Fatalf("Markdown 应只降级为纯文本: %+v", chain)
+	}
+	if got := fallbacks(Message{Kind: KindText}); got != nil {
+		t.Fatalf("纯文本不应有降级链: %+v", got)
+	}
+}
+
 func TestFlattenTable(t *testing.T) {
 	md := "## 统计\n\n| 指标 | 数值 |\n| --- | --- |\n| 成功 | 8 |\n| 失败 | 3 |"
 	got := Flatten(Message{Kind: KindMarkdown, Markdown: md})

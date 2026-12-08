@@ -1,6 +1,7 @@
 package push
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -61,6 +62,48 @@ func cardToText(c *Card) string {
 		b.WriteString(c.URL)
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// fallbacks 返回非文本消息的降级序列：卡片 → Markdown → 纯文本。
+func fallbacks(m Message) []Message {
+	switch m.Kind {
+	case KindCard:
+		if md, ok := cardToMarkdown(m.Card); ok {
+			return []Message{md, Flatten(m)}
+		}
+		return []Message{Flatten(m)}
+	case KindMarkdown:
+		return []Message{Flatten(m)}
+	default:
+		return nil
+	}
+}
+
+// cardToMarkdown 把图文卡片转换为 Markdown，用于卡片发送失败后的第一级降级。
+func cardToMarkdown(c *Card) (Message, bool) {
+	if c == nil {
+		return Message{}, false
+	}
+	var b strings.Builder
+	if c.Title != "" {
+		fmt.Fprintf(&b, "## %s\n\n", strings.ReplaceAll(c.Title, "\n", " "))
+	}
+	if c.Description != "" {
+		b.WriteString(c.Description)
+		b.WriteString("\n\n")
+	}
+	if c.PicURL != "" {
+		fmt.Fprintf(&b, "![图片#0 #0](%s)\n\n", c.PicURL)
+	}
+	if c.URL != "" {
+		fmt.Fprintf(&b, "[查看详情](%s)", c.URL)
+	}
+
+	md := strings.TrimSpace(b.String())
+	if md == "" {
+		return Message{}, false
+	}
+	return Message{Kind: KindMarkdown, Markdown: md}, true
 }
 
 // flattenTables 把 Markdown 表格行转为「单元格以空格分隔」的纯文本。

@@ -91,21 +91,23 @@ func (s *Sender) Send(ctx context.Context, req Request) Result {
 			return res
 		}
 
-		// 非文本 → 铺平后重试一次
+		// 非文本 → 按降级链重试：卡片 → Markdown → 纯文本
 		if msg.Kind != KindText {
-			flat := Flatten(msg)
-			res.Attempts++
-			if sent, err2 := s.sendOnce(ctx, req.Target, flat, req.Passive); err2 == nil {
-				res.Status = store.StatusOK
-				res.Fallback = true
-				res.Delivered = true
-				res.MessageID = sent.ID
-				s.markAllowOn(ctx, req.Target)
-				s.log.Info("降级为纯文本后发送成功",
-					"req_id", req.ReqID, "from", msg.Kind.String(), "qq_code", qq.ErrorCode(err))
-				return res
-			} else {
-				err = err2
+			firstCode := qq.ErrorCode(err)
+			for _, fb := range fallbacks(msg) {
+				res.Attempts++
+				if sent, err2 := s.sendOnce(ctx, req.Target, fb, req.Passive); err2 == nil {
+					res.Status = store.StatusOK
+					res.Fallback = true
+					res.Delivered = true
+					res.MessageID = sent.ID
+					s.markAllowOn(ctx, req.Target)
+					s.log.Info("降级后发送成功",
+						"req_id", req.ReqID, "from", msg.Kind.String(), "to", fb.Kind.String(), "qq_code", firstCode)
+					return res
+				} else {
+					err = err2
+				}
 			}
 		}
 
